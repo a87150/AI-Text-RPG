@@ -1217,17 +1217,29 @@ def _state_snapshot(sess):
     只删消息的话它们会停在被撤销那一轮的样子，模型就以为那件事还发生着。
     """
     states = {}
+    names = []
     for c in sess.get("characters") or []:
         if isinstance(c, dict) and (c.get("name") or "").strip():
             states[c["name"]] = c.get("state") or ""
+            names.append(c["name"])
     st = sess.get("status")
-    return {"status": dict(st) if isinstance(st, dict) else {}, "states": states}
+    # 名单也要存：这一轮自动建的新角色，重发时得跟着退回去。
+    # 只存状态文字的话，人不满意重发，那张卡会赖在角色表里。
+    return {"status": dict(st) if isinstance(st, dict) else {},
+            "states": states, "names": names}
 
 def _restore_snapshot(sess, snap):
     """把现场恢复成快照里的样子；没快照就清空，宁可空着也不能留错的。"""
     snap = snap if isinstance(snap, dict) else {}
     st = snap.get("status")
     sess["status"] = dict(st) if isinstance(st, dict) else {}
+    # 那一轮新加的角色退掉。老快照没存 names，就不动名单——
+    # 没有名单时宁可留着，也不能把人物全删了
+    names = snap.get("names")
+    if isinstance(names, list):
+        keep = {str(n) for n in names}
+        sess["characters"] = [c for c in sess.get("characters") or []
+                              if isinstance(c, dict) and (c.get("name") or "") in keep]
     states = snap.get("states") if isinstance(snap.get("states"), dict) else {}
     for c in sess.get("characters") or []:
         if isinstance(c, dict):
@@ -1273,13 +1285,18 @@ def _rewind_to(sess, index):
         sess["lore"] = [e for e in lore
                         if not isinstance(e, dict) or "turn" not in e
                         or int(e.get("turn") or 0) < mark]
-    # 场景和角色状态回到剩下那一轮的现场
-    left = sess.get("messages") or []
+    # 场景和角色状态回到剩下那一轮的现场。
+    # 被删掉的第一条如果是回复，它身上就带着「这条产生之前」的现场——
+    # 那正是要退回的地方。重发最后一条时剩下的全是用户消息，没有 snap，
+    # 只往剩下的里面找就永远找不到，角色表也跟着退不回去。
     snap = None
-    for m in reversed(left):
-        if isinstance(m.get("snap"), dict):
-            snap = m["snap"]
-            break
+    if index < len(msgs) and isinstance(msgs[index].get("snap"), dict):
+        snap = msgs[index]["snap"]
+    if snap is None:
+        for m in reversed(sess.get("messages") or []):
+            if isinstance(m.get("snap"), dict):
+                snap = m["snap"]
+                break
     _restore_snapshot(sess, snap)
     return sess
 

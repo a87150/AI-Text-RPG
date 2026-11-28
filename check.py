@@ -3695,6 +3695,14 @@ def main():
 
 
 
+
+    # 121. 重发要能退回那一轮自动建的角色。快照里得存名单；rewind 要先用
+    # 被删掉那条回复身上的 snap——重发最后一条时剩下的全是用户消息，没有 snap。
+    _api121 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
+    check('快照存角色名单', '"names": names' in _api121)
+    check('回退按名单删掉新角色', 'keep = {str(n) for n in names}' in _api121)
+    check('rewind 先用被删那条的现场', 'msgs[index].get("snap")' in _api121)
+
     # 120. 模型在「键：值」的格式里只会照抄已知角色，新人物一次都没主动写过。
     # 所以有候选名时再单独问一句「正文里被写到的人是谁」，差集在本地做。
     # 注意问法：问成「不在名单里的人是谁」它会答「无」——它认为新名字就是名单里那个。
