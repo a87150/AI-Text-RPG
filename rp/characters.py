@@ -267,9 +267,8 @@ STATE_SYSTEM = (
     '当前好感度：75/100\n'
     '当前性欲值：35/100\n'
     '规则：'
-    '地点 6 字以内。在场、离场写这一幕真正在场的人：名单里的角色，'
-    '加上这一轮新出场、有名字、看着还会再出现的人——他们会被补成新角色，所以别漏。'
-    '跑堂的、路过的、只露一面的不写。'
+    '地点 6 字以内。在场、离场只写角色名单里的名字，名单外的人一律不写——'
+    '跑堂的、路过的、只露一面的都不是角色，写进来会占掉名额。'
     '所有人必须分完，不重不漏；有人走开、跟上、分头行动、换了地点，就照实改。'
     '角色的状态本来是一组「键：值」的，就把整组照抄一遍：变了的换新值，没变的照抄原值，'
     '别只写变动的那几项，也别压成一句话。状态是一句话的角色，写一行「状态：那句话」。'
@@ -431,6 +430,7 @@ def refresh_states(sess, text):
     except Exception:
         return 0
     got, blocks = parse_state_reply(raw)
+    _extra = []
     # 模型在「键：值」的格式里只会照抄已知角色，新人物一次也没写进去过。
     # 所以有候选时再轻问一次：这段正文里被写到的人是谁。注意别问成
     # 「不在名单里的人是谁」——它会认定新名字就是名单里那个人，答「无」。
@@ -445,15 +445,10 @@ def refresh_states(sess, text):
             ], temperature=0.1, reasoning="none")
         except Exception:
             who = ""
-        _extra = []
         for line in (who or "").splitlines():
             nm = line.strip().strip("。、,， .·-")
             if nm and nm != "无" and nm not in names and nm not in _extra and looks_like_name(nm):
                 _extra.append(nm)
-        if _extra:
-            # 并进场景的在场里，后面的补卡逻辑就会给他们建卡
-            before = [x for x in re.split(r"[,，、\s]+", got.get("present") or "") if x.strip()]
-            got["present"] = ",".join(before + _extra)
     st = sess.get("status")
     if not isinstance(st, dict):
         st = sess["status"] = {}
@@ -467,10 +462,7 @@ def refresh_states(sess, text):
             nm = x.strip()[:24]
             if not nm or nm in ("无", "-", "空", "none") or nm in out:
                 continue
-            # 名单外的陌生名字也要收：新人物就是从 present 进角色表的，
-            # 只放已知角色等于把新人挡在门外，聊多少轮都建不了卡。
-            # 挡的不是「不认识」，是「不像人名」（带「的」、太长、动词开头）。
-            if nm == me or nm in book or looks_like_name(nm):
+            if nm and nm not in ("无", "-", "空", "none") and (nm in book or nm == me) and nm not in out:
                 out.append(nm)
         return out
 
@@ -484,6 +476,10 @@ def refresh_states(sess, text):
         on = [_me_name] + on
     if off is not None and _me_name and _me_name in off:
         off = [x for x in off if x != _me_name]
+    # _names 只认已知角色（挡路人占名额），所以新人在它之后单独并进来：
+    # 这些名字是模型单独确认过「正文里写到了」的人。
+    if on is not None and _extra:
+        on = on + [x for x in _extra if x not in on]
     if on is not None and (st.get("present") or []) != on:
         st["present"] = on
         n += 1

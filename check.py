@@ -3701,7 +3701,7 @@ def main():
     _c120 = (pathlib.Path(__file__).parent / 'rp' / 'characters.py').read_text(encoding='utf-8')
     check('状态更新会单独问正文里都有谁', '这段正文里被写到的人叫什么' in _c120)
     check('只在有候选时才多问一次', 'if cand:' in _c120)
-    check('候选不过滤陌生名字', 'nm == me or nm in book or looks_like_name(nm)' in _c120)
+    check('新人单独并进在场，不放松 _names 的路人过滤', 'on is not None and _extra' in _c120)
 
     # 119. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
     # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
