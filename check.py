@@ -3693,6 +3693,15 @@ def main():
 
 
 
+
+    # 119. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
+    # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
+    _api119 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
+    _i_refresh119 = _api119.index('refresh_states(s2,')
+    _i_cast119 = _api119.index('名单里出现不认识的名字')
+    check('补卡排在状态更新之后', _i_cast119 > _i_refresh119,
+          'refresh@%d cast@%d' % (_i_refresh119, _i_cast119))
+
     # 118. vox 空转退出后，管道里残留着上一轮的回复行：ok 是 true，
     # out 却是上一轮那个已经删掉的临时文件，于是报「读不到合成出来的音频」。
     # 以前从不校验回包是不是自己这一轮的。

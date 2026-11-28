@@ -1963,18 +1963,6 @@ def _commit_turn(s2, turn, use_rp, resume=False):
     fresh = turn.get("new_characters") or ([turn["new_character"]] if turn["new_character"] else [])
     for item in fresh:
         upsert_character(s2, item)
-    # 模型常把新人物只写进在场名单、不给【新角色】标签，光等标签永远等不到。
-    # 名单里出现不认识的名字就补一张空卡，人设留白，等模型下一轮再补【变化】。
-    me, _ai = role_labels(s2)
-    st = s2.get("status") or {}
-    known = {(c.get("name") or "").strip() for c in ensure_characters(s2)}
-    for raw in list(st.get("present") or []) + list(st.get("away") or []):
-        nm = str(raw or "").strip()
-        if nm == me or nm in known or not looks_like_name(nm):
-            continue
-        known.add(nm)
-        fresh.append({"name": nm})
-        upsert_character(s2, {"name": nm})
     for upd in turn["updates"]:
         apply_change(s2, upd)
     advance_turn(s2)                  # 一般模式也要数轮次，锚定和存档都靠它
@@ -1987,6 +1975,19 @@ def _commit_turn(s2, turn, use_rp, resume=False):
     # 续写跳过：那只是一截增量，拿它判状态会误判。失败就当没发生。
     if not resume:
         refresh_states(s2, (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))
+    # 模型常把新人物只写进在场名单、不给【新角色】标签，光等标签永远等不到。
+    # 名单里出现不认识的名字就补一张空卡，人设留白，等模型下一轮再补【变化】。
+    # 这一步必须排在 refresh_states 后面：present 就是它写的，
+    # 放前面读到的还是上一轮的旧名单，新人物永远等不到建卡。
+    me, _ai = role_labels(s2)
+    st = s2.get("status") or {}
+    known = {(c.get("name") or "").strip() for c in ensure_characters(s2)}
+    for raw in list(st.get("present") or []) + list(st.get("away") or []):
+        nm = str(raw or "").strip()
+        if nm == me or nm in known or not looks_like_name(nm):
+            continue
+        known.add(nm)
+        upsert_character(s2, {"name": nm})
     save_session(s2)
     return msg
 
