@@ -267,8 +267,9 @@ STATE_SYSTEM = (
     '当前好感度：75/100\n'
     '当前性欲值：35/100\n'
     '规则：'
-    '地点 6 字以内。在场、离场只写角色名单里的名字，名单外的人一律不写——'
-    '跑堂的、路过的、只露一面的都不是角色，写进来会占掉名额。'
+    '地点 6 字以内。在场、离场写这一幕真正在场的人：名单里的角色，'
+    '加上这一轮新出场、有名字、看着还会再出现的人——他们会被补成新角色，所以别漏。'
+    '跑堂的、路过的、只露一面的不写。'
     '所有人必须分完，不重不漏；有人走开、跟上、分头行动、换了地点，就照实改。'
     '角色的状态本来是一组「键：值」的，就把整组照抄一遍：变了的换新值，没变的照抄原值，'
     '别只写变动的那几项，也别压成一句话。状态是一句话的角色，写一行「状态：那句话」。'
@@ -296,6 +297,51 @@ STATE_SYSTEM_EN = (
     'new value for what changed, old value for what did not. '
     'Do not write characters that did not change.'
 )
+
+# 中文人名多数以这些字开头。用它从正文里粗筛候选，再让模型判断——
+# 模型记不住「要收新人物」这条规则，但你给它几个名字问「哪几个是这一幕的人」，
+# 它判断得准。所以这里宁可放宽（多给几个假候选），筛的活交给它。
+_SURNAMES = (
+    "赵钱孙李周吴郑王冯陈卫蒋沈韩杨朱秦许何吕施张孔曹严华金魏陶姜谢邹喻柏章"
+    "云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳鲍史唐费廉岑薛雷贺倪汤滕殷罗毕"
+    "郝邬安常乐傅皮卞齐康伍余元顾孟平黄穆萧尹姚邵汪祁毛狄米贝明臧计伏成戴谈"
+    "宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄江童颜郭梅盛林钟徐邱骆高夏"
+    "蔡田樊胡凌霍虞万支柯管卢莫房裘缪解应宗丁宣邓郁单杭洪包诸左石崔吉龚程邢"
+    "裴陆荣翁荀羊惠甄曲封芮储靳段富巫乌焦巴弓牧山谷车侯全班仰秋仲伊宫宁仇栾"
+    "暴甘厉戎祖武符刘景詹束龙叶幸司韶黎蓟薄印宿白怀蒲鄂索咸赖卓蔺屠蒙池乔阴"
+    "胥苍双闻党翟谭贡劳姬申扶堵冉宰郦雍桑桂濮牛寿通边扈燕冀浦尚农温别庄晏柴"
+    "瞿阎慕连茹习艾鱼容向古易慎戈廖庾居衡步都耿满弘匡文寇广禄阙东欧沃利蔚越"
+    "隆师巩聂晁勾敖融冷辛阚简饶曾沙养鞠丰巢关蒯相查后荆红游竺权逯盖益桓公"
+)
+
+# 不是名字的常用词开头。这里只挡一眼假的，剩下的交模型
+_NOT_NAME_HEAD = set("那这盖能后单上下前中里外全和于明文方向成高白石车山谷花云")
+
+
+def _unknown_names(text, known, limit=12):
+    """正文里冒出来的、不像已知角色的名字，粗筛后交模型确认。
+
+    模型从来不会主动把新人物写进在场名单——它只照着名单抄。所以反过来做：
+    本地先挑几个候选，塞进状态更新的提问里，让它判断谁真在场。
+    """
+    body = str(text or "")
+    for k in known:
+        if k:
+            body = body.replace(k, "　")
+    seen = {}
+    for size in (2, 3):
+        pat = "[" + _SURNAMES + "]" + "[\u4e00-\u9fa5]" * (size - 1)
+        for m in re.finditer(pat, body):
+            nm = m.group(0)
+            if nm[0] in _NOT_NAME_HEAD or nm[1] in _NOT_NAME_HEAD:
+                continue
+            seen[nm] = seen.get(nm, 0) + 1
+    ranked = sorted(seen.items(), key=lambda kv: -kv[1])
+    return [n for n, _ in ranked[:limit]]
+
+
+
+
 
 _SCENE_KEYS = {
     "地点": "place", "位置": "place", "place": "place", "location": "place",
@@ -366,17 +412,48 @@ def refresh_states(sess, text):
     scene = "%s；地点：%s" % (
         "、".join(str(x) for x in (st0.get("present") or [])) or "（未记录）",
         (st0.get("location") or st0.get("place") or "（未记录）"))
+    # 主角也算已知，免得被当成新人反复推给模型
+    _me = (role_labels(sess)[0] or "").strip()
+    cand = _unknown_names(body, set(names) | {_me}, 8)
     try:
         raw = model_text([
         {"role": "system", "content": STATE_SYSTEM_EN if writing().get("language") == "en" else STATE_SYSTEM},
-            {"role": "user", "content": "【角色】%s" % "、".join(names)
+            {"role": "user", "content": "【已知角色】%s" % "、".join(names)
              + chr(10) + "【上一轮的场景】" + scene
-             + chr(10) + "【现在的状态】" + chr(10) + now
-             + chr(10) + "【这一轮正文】" + chr(10) + body[:4000]},
+             + chr(10) + "【已知角色的状态】" + chr(10) + now
+             + chr(10) + "【这一轮正文】" + chr(10) + body[:4000]
+             + (chr(10) + "【正文里挑出来的名字】" + "、".join(cand) if cand else "")
+             + chr(10) + "【提醒】上面那份是已知的，不是全部。"
+             + "【正文里挑出来的名字】是本地粗挑的，里面有真名也有误抓的词。"
+             + "这一轮真正在场、又不是已知角色的人，照原样写进在场——他们会被补成新角色；"
+             + "误抓的词不要写。只抄已知角色，新人就永远进不来。"},
         ], temperature=0.2, reasoning="low")   # 这是判断活，不需要深度思考
     except Exception:
         return 0
     got, blocks = parse_state_reply(raw)
+    # 模型在「键：值」的格式里只会照抄已知角色，新人物一次也没写进去过。
+    # 所以有候选时再轻问一次：这段正文里被写到的人是谁。注意别问成
+    # 「不在名单里的人是谁」——它会认定新名字就是名单里那个人，答「无」。
+    # 只问「正文里都有谁」，差集在本地做。没有候选就不问，省掉这次调用。
+    if cand:
+        try:
+            who = model_text([
+                {"role": "system", "content": "只回答名字，一行一个。不要解释，不要标点，不要编号。"},
+                {"role": "user", "content": "【正文】" + chr(10) + body[:2000]
+                 + chr(10) + "这段正文里被写到的人叫什么？照正文里的写法，一行一个。"
+                 + "正文里没写名字的人不要编；一个人都没有就写「无」。"},
+            ], temperature=0.1, reasoning="none")
+        except Exception:
+            who = ""
+        _extra = []
+        for line in (who or "").splitlines():
+            nm = line.strip().strip("。、,， .·-")
+            if nm and nm != "无" and nm not in names and nm not in _extra and looks_like_name(nm):
+                _extra.append(nm)
+        if _extra:
+            # 并进场景的在场里，后面的补卡逻辑就会给他们建卡
+            before = [x for x in re.split(r"[,，、\s]+", got.get("present") or "") if x.strip()]
+            got["present"] = ",".join(before + _extra)
     st = sess.get("status")
     if not isinstance(st, dict):
         st = sess["status"] = {}
@@ -388,7 +465,12 @@ def refresh_states(sess, text):
         out = []
         for x in re.split(r"[,，、\s]+", value or ""):
             nm = x.strip()[:24]
-            if nm and nm not in ("无", "-", "空", "none") and (nm in book or nm == me) and nm not in out:
+            if not nm or nm in ("无", "-", "空", "none") or nm in out:
+                continue
+            # 名单外的陌生名字也要收：新人物就是从 present 进角色表的，
+            # 只放已知角色等于把新人挡在门外，聊多少轮都建不了卡。
+            # 挡的不是「不认识」，是「不像人名」（带「的」、太长、动词开头）。
+            if nm == me or nm in book or looks_like_name(nm):
                 out.append(nm)
         return out
 

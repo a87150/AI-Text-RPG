@@ -3694,6 +3694,15 @@ def main():
 
 
 
+
+    # 120. 模型在「键：值」的格式里只会照抄已知角色，新人物一次都没主动写过。
+    # 所以有候选名时再单独问一句「正文里被写到的人是谁」，差集在本地做。
+    # 注意问法：问成「不在名单里的人是谁」它会答「无」——它认为新名字就是名单里那个。
+    _c120 = (pathlib.Path(__file__).parent / 'rp' / 'characters.py').read_text(encoding='utf-8')
+    check('状态更新会单独问正文里都有谁', '这段正文里被写到的人叫什么' in _c120)
+    check('只在有候选时才多问一次', 'if cand:' in _c120)
+    check('候选不过滤陌生名字', 'nm == me or nm in book or looks_like_name(nm)' in _c120)
+
     # 119. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
     # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
     _api119 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
