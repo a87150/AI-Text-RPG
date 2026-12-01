@@ -3231,9 +3231,37 @@ def main():
     _readme97 = (_root97 / "README.md").read_text(encoding="utf-8")
     _cl97 = (_root97 / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
     check("README 版本跟上 VERSION", "当前版本 **%s**" % _ver97 in _readme97, _ver97)
-    check("CHANGELOG 首条就是当前版本",
-          _cl97.split("## ")[1].startswith(_ver97 + "："),
-          _cl97.split("## ")[1][:16])
+    # 日常提交把改动记在「未发布」区段，攒到发版时一并升号；
+    # 这条防的是改了版本号却没更新文档，不是禁止未发布区段
+    _first97 = _cl97.split("## ")[1]
+    check("CHANGELOG 首条是当前版本或未发布区段",
+          _first97.startswith(_ver97 + "：") or _first97.startswith("未发布"),
+          _first97[:16])
+
+    # 122. 状态键按对话共享：一张卡写了键，同对话别的角色按它记；
+    # 整套都没键就不产键值对；换个对话就是另一套。用假模型跑真函数。
+    def _t122(chars, reply):
+        _s = {'id': 't122', 'characters': chars,
+              'status': {'present': ['甲'], 'location': '屋'}, 'user_name': '我'}
+        _orig = rp_characters.model_text
+        rp_characters.model_text = lambda *a, **k: reply
+        try:
+            rp_characters.refresh_states(_s, '乙进来坐下。')
+        finally:
+            rp_characters.model_text = _orig
+        return {c['name']: (c.get('state') or '')
+                for c in rp_characters.ensure_characters(_s)}
+
+    _r122 = '场景：地点=屋｜在场=甲,乙｜离场=' + chr(10) + '乙' + chr(10) + '好感度：80/100' + chr(10) + '性欲值：60/100'
+    check('对话有键时，空卡按对话的键写',
+          _t122([{'name': '甲', 'state': '［好感度：70/100］'}, {'name': '乙', 'state': ''}], _r122)['乙']
+          == '［好感度：80/100］')
+    check('整套没键时不吃模型编的键值对',
+          _t122([{'name': '甲', 'state': ''}, {'name': '乙', 'state': ''}], _r122)['乙'] == '')
+    check('另一套键不会串进这个对话',
+          _t122([{'name': '甲', 'state': '［堕落度：20/100］'}, {'name': '乙', 'state': ''}],
+                '场景：地点=屋｜在场=甲,乙｜离场=' + chr(10) + '乙' + chr(10) + '好感度：80/100')['乙']
+          == '')
 
     # P3 那批的回归
     _html97 = (_root97 / "templates" / "index.html").read_text(encoding="utf-8")

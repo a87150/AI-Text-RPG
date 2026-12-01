@@ -73,6 +73,25 @@ def state_cells(text):
     return out
 
 
+def session_state_keys(sess, chars=None):
+    """这个对话共用的一套状态键：所有角色卡上出现过的键，按出现顺序去重。
+
+    键是**对话级**的：一张卡上写了「当前好感度」，同对话里别的角色也按这套键记，
+    状态栏才对得齐、能横向比。换个对话就是另一套，互不影响。
+    一张卡都没写键时返回空——那时候状态就只写一句话，绝不替用户编键。
+
+    chars 必须从外面传进来。ensure_characters 每次调用都会重建
+    sess["characters"]，在已经拿到 chars 之后再调一次，手里那批 dict
+    就成了孤儿——往它们身上写什么都进不了会话。
+    """
+    out = []
+    for c in (chars if chars is not None else ensure_characters(sess)):
+        for k, _ in state_cells(c.get("state")):
+            if k not in out:
+                out.append(k)
+    return out
+
+
 def has_cells(text):
     """是不是用户手写的那组键值对（至少两项）。"""
     return len(state_cells(text)) >= 2
@@ -236,7 +255,10 @@ def upsert_character(sess, data):
             change = (data.get("change") or "").strip()
             if change:
                 c["history"] = (c["history"] + [change[:120]])[-CHARACTER_HISTORY_KEEP:]
-                c["state"] = change[:120]
+                # 有键体系时状态由状态更新统一写，这里直接盖会把整块键值对
+                # 换成一两句自由文字（或反过来塞进没设过的键）
+                if not session_state_keys(sess, chars):
+                    c["state"] = change[:120]
             return (name, False)
     if len(chars) >= writing()["max_characters"]:
         # 满了不要静默丢掉：记下来让前端问用户是踢掉谁还是不要
@@ -270,8 +292,10 @@ STATE_SYSTEM = (
     '地点 6 字以内。在场、离场只写角色名单里的名字，名单外的人一律不写——'
     '跑堂的、路过的、只露一面的都不是角色，写进来会占掉名额。'
     '所有人必须分完，不重不漏；有人走开、跟上、分头行动、换了地点，就照实改。'
+    '只能写下面给出的【这套键】，一个也不许多开：多出来的键会写进角色卡，用户根本没设过。'
+    '没有给出这套键，就只写一行「状态：一句话」，不要自己编键。'
     '角色的状态本来是一组「键：值」的，就把整组照抄一遍：变了的换新值，没变的照抄原值，'
-    '别只写变动的那几项，也别压成一句话。状态是一句话的角色，写一行「状态：那句话」。'
+    '别只写变动的那几项，也别压成一句话。'
     '每一格只填这一项本身的内容，短——一般不超过三十字。'
     '不要复述角色说过的话，不要把动作场景写成一段叙述：状态栏是让人扫一眼的，不是正文。'
     '卡上写了键的，就按那个键的意思来填：写着「当前好感度」就填数值，'
@@ -414,12 +438,16 @@ def refresh_states(sess, text):
     # 主角也算已知，免得被当成新人反复推给模型
     _me = (role_labels(sess)[0] or "").strip()
     cand = _unknown_names(body, set(names) | {_me}, 8)
+    # 这套键是本对话共用的，得在写入之前算：本轮写进去的键不能反过来当依据。
+    # 传 chars 而不是让函数自己再取一遍——它一取就重建，下面写进去的全丢
+    keys = session_state_keys(sess, chars)
     try:
         raw = model_text([
         {"role": "system", "content": STATE_SYSTEM_EN if writing().get("language") == "en" else STATE_SYSTEM},
             {"role": "user", "content": "【已知角色】%s" % "、".join(names)
              + chr(10) + "【上一轮的场景】" + scene
              + chr(10) + "【已知角色的状态】" + chr(10) + now
+             + chr(10) + ("【这套键】" + "、".join(keys) if keys else "【这套键】没设，只写「状态：一句话」")
              + chr(10) + "【这一轮正文】" + chr(10) + body[:4000]
              + (chr(10) + "【正文里挑出来的名字】" + "、".join(cand) if cand else "")
              + chr(10) + "【提醒】上面那份是已知的，不是全部。"
@@ -504,14 +532,21 @@ def refresh_states(sess, text):
         if len(cells) >= 2:
             # 以卡上的键为准：模型多开的行丢掉（弹窗里会凭空多一行，下次又对不上），
             # 漏填的格子用原值兜住，别整块被削
-            allowed = [k for k, _ in state_cells(c.get("state"))]
+            # 卡上有键就用卡上的；没有就用本对话共用的那套。
+            # 以前这里是 if allowed: 才过滤——卡上没键时整段跳过，
+            # 模型编的键名原样落库，用户没填过状态的卡平白多出好几格。
+            allowed = [k for k, _ in state_cells(c.get("state"))] or keys
             if allowed:
                 got_map = {k: v for k, v in cells}
                 old_map = dict(state_cells(c.get("state")))
                 cells = [(k, got_map.get(k) or old_map.get(k) or "") for k in allowed]
                 cells = [(k, v) for k, v in cells if v]
-                if len(cells) < 2:
+                if not cells:
                     continue
+            else:
+                # 整个对话都没设键：一个键也不认。模型没按规则写一句话就
+                # 干脆不写——空着下一轮还能补，塞一组假键就再也洗不掉了。
+                continue
             text2 = chr(10).join("［%s：%s］" % (k, v) for k, v in cells)
             if text2 != (c.get("state") or "").strip():
                 c["state"] = text2
@@ -543,7 +578,9 @@ def apply_change(sess, data):
     for c in chars:
         if c["name"] == name:
             c["history"] = (c["history"] + [change[:120]])[-CHARACTER_HISTORY_KEEP:]
-            if not has_cells(c.get("state")):
+            # 这套键由状态更新统一写。这里再塞一遍会把「好感度：75」这种
+            # 半句直接落成键值对，绕开对话级的那套键。
+            if not has_cells(c.get("state")) and not session_state_keys(sess, chars):
                 c["state"] = change[:120]
             return name
     return None
