@@ -10,6 +10,27 @@ import {
 import { loadSessions, refreshCurrentSession } from './sessions.js';
 import { api } from './api.js';
 
+/** 状态更新挪到后台算了：正文先显示，算完再补状态栏。
+
+    后端在会话里记 states_done=轮次，拉到它变了才算真的算完；
+    没变就再来一次，最多四趟。还是拿不到就算了——下一轮开头会重新算，
+    为这个弹错反而打扰人。 */
+async function waitStates(s, turnNo) {
+  for (let i = 0; i < 4; i++) {
+    await new Promise((r) => setTimeout(r, 2500));
+    if (state.session !== s) return;
+    try {
+      const r = await api('/api/sessions/' + s.id);
+      if (r.states_done === turnNo) {
+        s.status = r.status || s.status;
+        s.characters = r.characters || s.characters;
+        if (state.session === s) { syncAll(); renderMessages(); }
+        return;
+      }
+    } catch (e) { /* 网络抖一下，下一趟再试 */ }
+  }
+}
+
 /** 续写拼接：模型常把上一句末尾重复一遍，能对上就切掉。跟后端 _join_text 同一套规则。 */
 function joinText(prev, extra) {
   if (!extra) return prev || '';
@@ -328,6 +349,7 @@ async function sendMessage(text, { isRetry, isContinue }) {
             });
           }
           if (ev.status) s.status = ev.status;
+          if (ev.states_pending && ev.turn_no) waitStates(s, ev.turn_no);
           s.context_tokens = ev.context_tokens;
           if (ev.context) s.context = ev.context;
           updateSub();

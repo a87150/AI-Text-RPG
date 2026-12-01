@@ -1924,7 +1924,7 @@ def _save_partial(sid, content, speaker="", use_rp=False, cast=None):
         return sess
 
 
-def _commit_turn(s2, turn, use_rp, resume=False):
+def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False):
     """一轮生成之后要落盘的所有副作用：消息、状态、账本、角色、轮次、存档。
 
     resume=True 表示这是上一条回复的延续：内容拼到尾上，不新增消息，
@@ -1990,7 +1990,8 @@ def _commit_turn(s2, turn, use_rp, resume=False):
     # 正文写完了，再单独过一次角色状态。
     # 指望模型在正文里自己补【变化】靠不住：29 个角色里只有 7 个有 state。
     # 续写跳过：那只是一截增量，拿它判状态会误判。失败就当没发生。
-    if not resume:
+    # defer_states：正文已经能发了，这次调用挪到后台，别让人对着转圈等
+    if not resume and not defer_states:
         refresh_states(s2, (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))
     # 模型常把新人物只写进在场名单、不给【新角色】标签，光等标签永远等不到。
     # 名单里出现不认识的名字就补一张空卡，人设留白，等模型下一轮再补【变化】。
@@ -2007,6 +2008,42 @@ def _commit_turn(s2, turn, use_rp, resume=False):
         upsert_character(s2, {"name": nm})
     save_session(s2)
     return msg
+
+def _start_states_refresh(sid, body, turn_no):
+    """正文已经推给前端了，状态更新放到后台算，算完记一笔让前端来取。
+
+    会话锁要自己拿：用户可能已经在发下一句，两个线程写同一个文件。
+    拿到锁之后必须重新 load——锁外手里那份早被新一轮改过了。
+    """
+    def work():
+        try:
+            # 算的时候**不持锁**：refresh_states 里是一次模型请求，几秒起步，
+            # 持着会话锁算会把同一局的 GET 全部堵在那里。
+            sess = load_session(sid)
+            if not sess:
+                return
+            # 用户已经又聊了一轮：这份正文过期了。硬写会拿旧正文
+            # 把新一轮的状态重算一遍，比不更新更糟。
+            if int(sess.get("turn") or 0) != int(turn_no):
+                return
+            refresh_states(sess, body)
+            # 落盘前再确认一次轮次：算的这几秒里用户可能又发了一句
+            with get_session_lock(sid):
+                cur = load_session(sid)
+                if not cur or int(cur.get("turn") or 0) != int(turn_no):
+                    return
+                cur["characters"] = sess.get("characters") or []
+                cur["status"] = sess.get("status") or {}
+                # 不管算没算出东西都要留记号：前端靠它判断「后台跑过了」。
+                # 只在有更新时才写的话，这一轮状态没变化，界面会一直等下去。
+                cur["states_done"] = int(turn_no)
+                save_session(cur)
+        except Exception as exc:
+            # 状态是锦上添花，后台崩了不能牵连已经发出去的正文；
+            # 但得留一条，不然以后只能靠猜
+            app.logger.warning("后台状态更新失败：%s", str(exc)[:200])
+    threading.Thread(target=work, daemon=True).start()
+
 
 @app.post("/api/chat/stop")
 def api_chat_stop():
@@ -2159,7 +2196,11 @@ def api_chat():
                 yield sse({"type": "error",
                            "message": "这一局在生成过程中被删掉了，刚写的内容没能存下。"})
                 return
-            _commit_turn(s2, turn, use_rp, resume=bool(resume_from))
+            _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True)
+            # 状态更新要用这一轮的正文；不续写才有意义
+            states_body = "" if resume_from else (
+                (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))
+            turn_no_done = int(s2.get("turn") or 0)
             context = context_tokens(s2)
             count = len(s2.get("messages") or [])
             characters = ensure_characters(s2)
@@ -2172,11 +2213,16 @@ def api_chat():
             "message_count": count,
             "attempts": attempts_used,
             "turn": turn,
+            "turn_no": turn_no_done,
+            "states_pending": bool(states_body),
             "status": (s2 or {}).get("status") or {},
             "characters": characters,
             "pending_character": (s2 or {}).get("pending_character"),
         })
         metrics.end(sid, ok=True, attempts=attempts_used)
+        if states_body:
+            # 锁已经放开了（上面 with 结束），后台线程现在拿得到
+            _start_states_refresh(sid, states_body, turn_no_done)
         background_compress(sid)
 
     q = queue.Queue()

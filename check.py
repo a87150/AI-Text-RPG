@@ -3238,6 +3238,18 @@ def main():
           _first97.startswith(_ver97 + "：") or _first97.startswith("未发布"),
           _first97[:16])
 
+
+    # 123. 状态更新挪到后台：正文一完就发 done，算完留个记号给前端来取。
+    # 计算期间绝不能持会话锁——模型请求几秒起步，持锁会把这一局的 GET 全堵住。
+    _api123 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
+    _chat123 = (pathlib.Path(__file__).parent / 'static' / 'js' / 'chat.js').read_text(encoding='utf-8')
+    check('状态更新挪到后台线程', 'def _start_states_refresh' in _api123)
+    check('提交时不再同步算状态', 'defer_states=True' in _api123)
+    check('后台算状态时不持锁', '算的时候**不持锁**' in _api123)
+    check('done 带上待算标记', '"states_pending": bool(states_body)' in _api123)
+    check('算完留轮次记号给前端取', 'cur["states_done"] = int(turn_no)' in _api123)
+    check('前端按记号判断算没算完', 'states_done' in _chat123 and 'waitStates' in _chat123)
+
     # 122. 状态键按对话共享：一张卡写了键，同对话别的角色按它记；
     # 整套都没键就不产键值对；换个对话就是另一套。用假模型跑真函数。
     def _t122(chars, reply):
