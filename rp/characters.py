@@ -92,6 +92,19 @@ def session_state_keys(sess, chars=None):
     return out
 
 
+def same_person(nm, known):
+    """「双柠」是「沈双柠」的简称：正文里写短了，不该再建一张卡。
+
+    判据是子串包含，长度至少两字。多个人都能对上时不合并——
+    宁可多一张卡，也不能把两个不同的人并成一个。
+    """
+    nm = (nm or "").strip()
+    if len(nm) < 2:
+        return ""
+    hits = [k for k in known if k and (nm in k or k in nm)]
+    return hits[0] if len(hits) == 1 else ""
+
+
 def has_cells(text):
     """是不是用户手写的那组键值对（至少两项）。"""
     return len(state_cells(text)) >= 2
@@ -511,6 +524,19 @@ def refresh_states(sess, text):
     if on is not None and (st.get("present") or []) != on:
         st["present"] = on
         n += 1
+    # 正文里常把「沈双柠」写成「双柠」。不归一的话，present 里留着简称，
+    # 下面按名单补卡那步就会给同一个人再开一张卡——聊得越久，重复越多。
+    for _key in ("present", "away"):
+        _vals = []
+        for _raw in st.get(_key) or []:
+            _nm = str(_raw or "").strip()
+            _full = same_person(_nm, names)
+            _nm2 = _full or _nm
+            if _nm2 and _nm2 not in _vals:
+                _vals.append(_nm2)
+        if _vals != (st.get(_key) or []):
+            st[_key] = _vals
+            n += 1
     if off is not None and (st.get("away") or []) != off:
         st["away"] = off
         n += 1

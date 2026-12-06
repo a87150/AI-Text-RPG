@@ -3239,6 +3239,29 @@ def main():
           _first97[:16])
 
 
+
+    # 124. 正文里写简称（「双柠」）不能给同一个人再建一张卡。
+    # 判据是子串包含，但对上多个人时不合并——并错比多一张卡更糟。
+    check('简称归到全名', rp_characters.same_person('双柠', ['沈双柠']) == '沈双柠')
+    check('多个人都对得上时不合并', rp_characters.same_person('太太', ['林太太', '秦太太']) == '')
+    check('毫不相干的不乱并', rp_characters.same_person('小姨', ['沈如珠']) == '')
+
+    # 真跑一遍：present 里混进简称，要先把名字归一，别让它落到补卡那一步
+    def _t124(present, chars):
+        _s = {'id': 't124', 'characters': chars, 'user_name': '谭谈',
+              'status': {'present': list(present), 'location': '浴室'}}
+        _orig = rp_characters.model_text
+        rp_characters.model_text = lambda *a, **k: (
+            '场景：地点=浴室｜在场=谭谈,双柠｜离场=' + chr(10) + '双柠' + chr(10) + '状态：脸红透')
+        try:
+            rp_characters.refresh_states(_s, '双柠被按住。')
+        finally:
+            rp_characters.model_text = _orig
+        return (_s.get('status') or {}).get('present') or []
+
+    _p124 = _t124(['谭谈', '沈双柠', '双柠'], [{'name': '沈双柠', 'state': ''}])
+    check('present 里的简称被归一成全名', '沈双柠' in _p124 and '双柠' not in _p124, str(_p124))
+
     # 123. 状态更新挪到后台：正文一完就发 done，算完留个记号给前端来取。
     # 计算期间绝不能持会话锁——模型请求几秒起步，持锁会把这一局的 GET 全堵住。
     _api123 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
