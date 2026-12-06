@@ -3240,6 +3240,24 @@ def main():
 
 
 
+
+    # 125. 称呼也是同一个人：「沈如珠」的设定写着「是{主角}的小姨」，
+    # 正文里一声「小姨」不该单开一张卡。
+    _c125 = [{'name': '沈如珠', 'role': '33岁，是{主角}的小姨。', 'state': ''},
+             {'name': '沈双柠', 'role': '14岁，是{主角}的表妹。', 'state': '小姨在背后推她'},
+             {'name': '沈如月', 'role': '36岁，是{主角}的妈妈。', 'state': ''}]
+    _n125 = [c['name'] for c in _c125]
+    check('称呼能认回设定里写过它的人',
+          rp_characters.same_person('小姨', _n125, _c125) == '沈如珠')
+    check('设定判称呼不看状态',
+          rp_characters.same_person('表妹', _n125, _c125) == '沈双柠')
+    check('名字的一部分不算称呼',
+          rp_characters.same_person('双柠', ['沈如珠'], _c125) == '')
+    check('真角色之间不互相吞并',
+          rp_characters.same_person('顾清岚', ['顾清岚及警员'], None) == '')
+    check('多个人都对得上时不合并',
+          rp_characters.same_person('太太', ['林太太', '秦太太'], None) == '')
+
     # 124. 正文里写简称（「双柠」）不能给同一个人再建一张卡。
     # 判据是子串包含，但对上多个人时不合并——并错比多一张卡更糟。
     check('简称归到全名', rp_characters.same_person('双柠', ['沈双柠']) == '沈双柠')

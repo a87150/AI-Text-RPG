@@ -92,16 +92,51 @@ def session_state_keys(sess, chars=None):
     return out
 
 
-def same_person(nm, known):
-    """「双柠」是「沈双柠」的简称：正文里写短了，不该再建一张卡。
+# 会被当成名字喊出口的称呼。设定匹配只认这几个——放开成任意名字的话，
+# 「沈如珠」的设定里写着「生下一个女儿双柠」，正文一声「双柠」就会被
+# 并到她头上，明明是另一个人。
+_CALLINGS = set(
+    "小姨 姨父 姨妈 舅舅 舅妈 叔叔 婶婶 阿姨 姑姑 姑父 爷爷 奶奶 外公 外婆 "
+    "妈妈 爸爸 母亲 父亲 姐姐 妹妹 哥哥 弟弟 表妹 表姐 表哥 表弟 堂妹 堂姐 "
+    "女儿 儿子 老婆 老公 丈夫 妻子 婆婆 公公 嫂子 弟妹 师父 师傅 老师 "
+    "管家 丫鬟 小姐 少爷 老爷 夫人 太太 大小姐 二小姐".split()
+)
 
-    判据是子串包含，长度至少两字。多个人都能对上时不合并——
-    宁可多一张卡，也不能把两个不同的人并成一个。
+
+def same_person(nm, known, chars=None):
+    """这个称呼是不是名单里某个人自己：正文常写简称，或者直接喊称呼。
+
+    两道判据，按可靠性排：
+    1. 名字本身对得上——正文写「双柠」，卡上是「沈双柠」。
+    2. 名字对不上，但卡上设定里写着这个称呼——「沈如珠」的设定是
+       「是{主角}的小姨」，正文里一声「小姨」就是她，不该单开一张卡。
+
+    任何一道对上多个人都不合并：「太太」同时像「林太太」和「秦太太」，
+    「小姨」也可能出现在好几个人的设定里。并错比多一张卡难收拾得多。
     """
     nm = (nm or "").strip()
     if len(nm) < 2:
         return ""
-    hits = [k for k in known if k and (nm in k or k in nm)]
+    # 只认「短名是长名的结尾」：「沈双柠」的「双柠」。
+    # 双向包含会让「顾清岚」和「顾清岚及警员」互相吞并，两个真角色最后
+    # 只剩一个，比多一张卡严重得多。
+    hits = [k for k in known if k and len(k) > len(nm) and k.endswith(nm)]
+    if hits:
+        return hits[0] if len(hits) == 1 else ""
+    # 只有称呼才走设定匹配：名字对不上时，正文明明在写另一个人的全名，
+    # 不该因为那个全名出现在某人的设定里就被并过去
+    if not chars or nm not in _CALLINGS:
+        return ""
+    # 这个字串已经是某个人的名字的一部分，那它本身是个名字，不是称呼。
+    # 「双柠」在「沈双柠」里——沈如珠的设定也写着「生下一个女儿双柠」，
+    # 不挡的话会把她女儿并到她头上
+    if any(nm in k for k in known if k and k != nm):
+        return ""
+    # 只看设定，不看状态：状态每轮都在刷，里面常提到别人
+    # （「小姨在背后推她一把」），拿它判断会把两个人混成一个
+    hits = [c.get("name") or "" for c in chars
+            if isinstance(c, dict) and (c.get("name") or "") in known
+            and nm in (c.get("role") or "")]
     return hits[0] if len(hits) == 1 else ""
 
 
@@ -160,6 +195,29 @@ def ensure_characters(sess):
             if h not in base["history"]:
                 base["history"].append(h)
     cleaned = [merged[n] for n in order]
+
+    # 别名合并：「小姨」和「沈如珠」是一个人——沈如珠的设定里就写着
+    # 「是{主角}的小姨」。不并的话，正文里喊一声称呼就会多一张空卡，
+    # 聊得越久角色表越碎。同一套取舍：设定取长的、状态取后到的非空。
+    by_name = {c["name"]: c for c in cleaned}
+    for c in list(cleaned):
+        nm = c["name"]
+        if nm not in by_name:
+            continue
+        other = same_person(nm, [k for k in by_name if k != nm], cleaned)
+        if not other or other not in by_name:
+            continue
+        keep = by_name[other]
+        if len(c["role"]) > len(keep["role"]):
+            keep["role"] = c["role"]
+        for key in ("state", "voice", "style"):
+            if c[key]:
+                keep[key] = c[key]
+        for h in c["history"]:
+            if h not in keep["history"]:
+                keep["history"].append(h)
+        by_name.pop(nm)
+    cleaned = [by_name[k] for k in order if k in by_name]
 
     # 不再兜底造一个。角色表空就是空：以前删完下一次读取又长回来，
     # 用户永远删不掉一个没建过的角色。新建会话时由 create 那边自己准备好。
@@ -530,7 +588,7 @@ def refresh_states(sess, text):
         _vals = []
         for _raw in st.get(_key) or []:
             _nm = str(_raw or "").strip()
-            _full = same_person(_nm, names)
+            _full = same_person(_nm, names, chars)
             _nm2 = _full or _nm
             if _nm2 and _nm2 not in _vals:
                 _vals.append(_nm2)
