@@ -149,7 +149,7 @@ async function onModelChange(select) {
   const model = raw.slice(idx + MODEL_SEP.length);
 
   if (!model) {
-    toast('先在设置的「云端模型」里填一个模型名', 'error');
+    toast('先在设置的「接口」里填一个模型名', 'error');
     openPrefs();
     return;
   }
@@ -177,7 +177,7 @@ async function onModelChange(select) {
   }
 }
 
-/* ------------------------------ 云端模型设置 ------------------------------ */
+/* ------------------------------ 接口设置（Ollama / OpenAI 兼容） ------------------------------ */
 function setProviderStatus(text, kind = '') {
   const el = $('#p-status');
   if (!el) return;
@@ -202,7 +202,7 @@ function fillProviderForm() {
   $('#p-key').placeholder = isNew || !info ? 'sk-…'
     : (local ? '本地模型不需要 Key'
       : (info.has_key ? '已保存，留空表示不修改' : 'sk-…'));
-  // 本地模型列表由 Ollama 自己报，手填一个云端模型名只会 404
+  // 本地模型列表由 Ollama 自己报，手填一个模型名只会 404
   $('#p-models').value = isNew || !info || local ? '' : (info.models || []).join(', ');
   $('#p-models').disabled = local;
   $('#p-models-hint').textContent = local ? '本地模型自动读取，不能手填。' : '';
@@ -779,7 +779,7 @@ async function saveSection(btn) {
 }
 
 async function resetAll() {
-  if (!confirm('把模式、档位、思考强度、创意程度、写作字数都恢复默认？\n模型选择和云端 Key 不动。')) return;
+  if (!confirm('把模式、档位、思考强度、创意程度、写作字数都恢复默认？\n模型选择和接口 Key 不动。')) return;
   try {
     await api('/api/writing/reset', { method: 'POST' });
     state.conf = await api('/api/config');
@@ -939,7 +939,7 @@ async function saveProviderForm() {
     $('#p-provider').value = pid;
     fillProviderForm();
     setProviderStatus('✅ 已保存', 'ok');
-    toast(isNew ? '新提供方已加上' : '云端模型设置已保存', 'ok');
+    toast(isNew ? '新提供方已加上' : '接口设置已保存', 'ok');
   } catch (e) {
     setProviderStatus('❌ ' + e.message, 'error');
   } finally {

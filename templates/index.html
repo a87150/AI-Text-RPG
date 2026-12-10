@@ -402,9 +402,9 @@ window.addEventListener('unhandledrejection', function (e) {
           </div>
         </div>
 
-        <h4 class="prefs-sub">云端模型（可选）</h4>
+        <h4 class="prefs-sub">接口（OpenAI 兼容）</h4>
               <div class="hint">
-                  任何 OpenAI 兼容接口都能接：选一个内置的，或者点「＋ 新增」自己起一个（硅基流动、OpenRouter、中转站都行）。
+                  这里配的是<b>怎么接模型</b>，不是模型在哪跑：本地 Ollama，或者任意 OpenAI 兼容的第三方接口——硅基流动、OpenRouter、中转站都行，点「＋ 新增」自己起一个。
                   Key 只保存在本机 <code>data/settings.json</code>，页面不回显。不配置也能只用本地模型。
                 </div>
                 <div class="field">
@@ -434,7 +434,7 @@ window.addEventListener('unhandledrejection', function (e) {
                 <div class="modal-actions">
                   <button id="p-clear-key" type="button">清除已存 Key</button>
                   <span class="spacer"></span>
-                  <button id="p-save" type="button">保存云端设置</button>
+                  <button id="p-save" type="button">保存接口设置</button>
                 </div>
               <div id="p-status"></div>
 
