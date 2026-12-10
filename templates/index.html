@@ -402,11 +402,6 @@ window.addEventListener('unhandledrejection', function (e) {
           </div>
         </div>
 
-        <div class="prefs-actions">
-          <span class="prefs-note" data-note="model"></span>
-          <button type="button" class="prefs-save" data-save="model">保存模型设置</button>
-        </div>
-
         <h4 class="prefs-sub">云端模型（可选）</h4>
               <div class="hint">
                   任何 OpenAI 兼容接口都能接：选一个内置的，或者点「＋ 新增」自己起一个（硅基流动、OpenRouter、中转站都行）。
@@ -465,6 +460,11 @@ window.addEventListener('unhandledrejection', function (e) {
                 </table></div>
                 <span class="prefs-note" data-note="prices"></span>
               </div>
+
+        <div class="prefs-actions">
+          <span class="prefs-note" data-note="model"></span>
+          <button type="button" class="prefs-save" data-save="model">保存模型设置</button>
+        </div>
       </div>
     </details>
     <details class="prefs-sec" data-sec="image">

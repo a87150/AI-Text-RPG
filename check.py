@@ -3258,6 +3258,12 @@ def main():
     check('生图和语音各占一节', _model126 < _image126 < _speech126)
     check('单价表在文本模型节里', _model126 < _html126.index('prices-table') < _image126)
     check('写作节里不再有单价表', _html126.index('data-sec="writing"') > _image126)
+    # 128. 单价表插在云端下面，可保存按钮原来在上面——挪完表格得把按钮
+    # 也带下去，不然整节最底下没有保存入口，用户只能看见表格点不了保存。
+    _pAt = _html126.index('prices-table')
+    _sAt = _html126.index('data-save="model"')
+    check('保存模型设置的按钮在单价表之后', _sAt > _pAt)
+    check('保存按钮没跑到生图节去', _sAt < _image126)
 
     # 125. 称呼也是同一个人：「沈如珠」的设定写着「是{主角}的小姨」，
     # 正文里一声「小姨」不该单开一张卡。
