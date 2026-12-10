@@ -891,10 +891,12 @@ def main():
     # 33. 设置面板是折叠节，备份并进来了，不再有第二个弹窗
     _html = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
     # 默认模式那节已去掉：模式在建局和各自的「设定」里切
-    check("设置分成四个折叠节", _html.count('<details class="prefs-sec"') == 4,
-          str(_html.count('<details class="prefs-sec"')))
+    # 文本模型、生图、语音拆成三节之后，加上外观、写作、备份一共六节
+    _secs33 = _html.count('<details class="prefs-sec"')
+    check("设置分成六个折叠节", _secs33 == 6, str(_secs33))
     check("每节都有标题和内容",
-          _html.count("<summary>") == 4 and _html.count('class="prefs-body"') == 4)
+          _html.count("<summary>") == _secs33
+          and _html.count('class="prefs-body"') == _secs33)
     check("不再有默认模式选择", 'data-sec="mode"' not in _html and 'id="prefs-mode"' not in _html)
     check("设置里有正文语言选择", 'id="language-seg"' in _html)
     check("语言只给中英两个", _html.count('data-lang=') == 2)
@@ -3240,6 +3242,17 @@ def main():
 
 
 
+
+
+    # 126. 设置面板按用途分节：文本模型、生图、语音各是一块，别全塞进
+    # 一个折叠方块里；单价表跟着「谁在计费」走，放在文本模型那一节。
+    _html126 = (pathlib.Path(__file__).parent / 'templates' / 'index.html').read_text(encoding='utf-8')
+    _model126 = _html126.index('data-sec="model"')
+    _image126 = _html126.index('data-sec="image"')
+    _speech126 = _html126.index('data-sec="speech"')
+    check('生图和语音各占一节', _model126 < _image126 < _speech126)
+    check('单价表在文本模型节里', _model126 < _html126.index('prices-table') < _image126)
+    check('写作节里不再有单价表', _html126.index('data-sec="writing"') > _image126)
 
     # 125. 称呼也是同一个人：「沈如珠」的设定写着「是{主角}的小姨」，
     # 正文里一声「小姨」不该单开一张卡。

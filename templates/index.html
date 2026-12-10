@@ -356,7 +356,7 @@ window.addEventListener('unhandledrejection', function (e) {
       </div>
     </details>
     <details class="prefs-sec" data-sec="model">
-      <summary>模型</summary>
+      <summary>文本模型</summary>
       <div class="prefs-body">
         <div class="field">
                 <label for="prefs-model">当前使用的模型</label>
@@ -443,7 +443,33 @@ window.addEventListener('unhandledrejection', function (e) {
                 </div>
               <div id="p-status"></div>
 
-              <div class="sub-head">生图（封面）</div>
+              <div class="field">
+                <div class="field-head">
+                  <label>模型单价（每百万 token；只用来估上下文面板的费用，不是计费凭证）</label>
+                  <div class="head-acts">
+                    <button type="button" class="prefs-btn" id="prices-add">＋ 加一行</button>
+                    <button type="button" class="prefs-btn" id="prices-export">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></svg>
+                      导出
+                    </button>
+                    <button type="button" class="prefs-btn" id="prices-import">
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 20h16"/></svg>
+                      导入
+                    </button>
+                    <input id="prices-file" type="file" accept=".json,application/json" hidden>
+                  </div>
+                </div>
+                <div class="tbl-wrap"><table class="kv-table" id="prices-table">
+                  <thead><tr><th class="kv-k">模型</th><th>输入</th><th>输出</th><th>缓存命中</th><th class="kv-cur">币种</th><th class="kv-x"></th></tr></thead>
+                  <tbody></tbody>
+                </table></div>
+                <span class="prefs-note" data-note="prices"></span>
+              </div>
+      </div>
+    </details>
+    <details class="prefs-sec" data-sec="image">
+      <summary>生图</summary>
+      <div class="prefs-body">
         <div class="hint">封面图走本机 ComfyUI。地址留空就用 <code>LT_COMFY</code> 环境变量，再不行才落到 <code>127.0.0.1:8188</code>。工作流读项目根目录的 <code>moss_workflow_api.json</code>。</div>
         <div class="field">
           <label for="img-url">ComfyUI 地址</label>
@@ -473,8 +499,11 @@ window.addEventListener('unhandledrejection', function (e) {
           <span class="prefs-note" data-note="image"></span>
           <button type="button" class="prefs-save" data-save="image">保存生图设置</button>
         </div>
-      
-        <div class="sub-head">语音（朗读）</div>
+      </div>
+    </details>
+    <details class="prefs-sec" data-sec="speech">
+      <summary>语音</summary>
+      <div class="prefs-body">
         <div class="hint">念文本走 <a href="https://pypi.org/project/vox-tts/" target="_blank" rel="noopener">vox-tts</a>：C++ 引擎，不依赖 torch，一句一般两三秒就出声。装法 <code>pip install vox-tts</code>，但它只出到 Python 3.13 的轮子，主程序跑 3.14 时得单独指一个解释器。模型要先转一次：<code>python -m vox build --model &lt;HF 目录&gt; --dtype bf16 --quant q8 -o models/x.tmod</code>。</div>
         <div class="field">
           <label>怎么念（二选一）</label>
@@ -608,28 +637,6 @@ window.addEventListener('unhandledrejection', function (e) {
               <div class="grid2">
                 <div class="field"><label for="w-gen-open-min">开场白最少字数（换档位会自动填）</label><input id="w-gen-open-min" type="number" min="40" max="800" step="10"></div>
                 <div class="field"><label for="w-gen-open-max">开场白最多字数</label><input id="w-gen-open-max" type="number" min="60" max="1500" step="10"></div>
-              </div>
-              <div class="field">
-                <div class="field-head">
-                  <label>模型单价（每百万 token）</label>
-                  <div class="head-acts">
-                    <button type="button" class="prefs-btn" id="prices-add">＋ 加一行</button>
-                    <button type="button" class="prefs-btn" id="prices-export">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></svg>
-                      导出
-                    </button>
-                    <button type="button" class="prefs-btn" id="prices-import">
-                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 20h16"/></svg>
-                      导入
-                    </button>
-                    <input id="prices-file" type="file" accept=".json,application/json" hidden>
-                  </div>
-                </div>
-                <div class="tbl-wrap"><table class="kv-table" id="prices-table">
-                  <thead><tr><th class="kv-k">模型</th><th>输入</th><th>输出</th><th>缓存命中</th><th class="kv-cur">币种</th><th class="kv-x"></th></tr></thead>
-                  <tbody></tbody>
-                </table></div>
-                <span class="prefs-note" data-note="prices"></span>
               </div>
         <div class="prefs-actions">
           <span class="prefs-note" data-note="writing"></span>
