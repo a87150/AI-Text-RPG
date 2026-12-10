@@ -3244,6 +3244,11 @@ def main():
 
 
 
+
+    # 127. 表格没渲染出来时，保存不能把已有价格清空——读到空就保留原样。
+    _mjs127 = (pathlib.Path(__file__).parent / 'static' / 'js' / 'main.js').read_text(encoding='utf-8')
+    check('空表不覆盖已有单价', '(!nextPrices && prevPrices) ? prevPrices : nextPrices' in _mjs127)
+
     # 126. 设置面板按用途分节：文本模型、生图、语音各是一块，别全塞进
     # 一个折叠方块里；单价表跟着「谁在计费」走，放在文本模型那一节。
     _html126 = (pathlib.Path(__file__).parent / 'templates' / 'index.html').read_text(encoding='utf-8')

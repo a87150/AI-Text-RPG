@@ -819,7 +819,11 @@ async function saveWriting(quiet = false) {
   body.style = styleInput ? String(styleInput.value || '').trim() : '';
   const ratingInput = $('#w-rating');
   body.rating = ratingInput ? String(ratingInput.value || '') : '';
-  body.prices = pricesText();
+  // 表格读到空、而本来有价格，说明表格没渲染好（DOM 没就绪、或者哪一步炸了）。
+  // 这种时候提交空值会把用户存的单价整表清掉，比不保存糟得多——宁可保留原样。
+  const nextPrices = pricesText();
+  const prevPrices = (state.conf && state.conf.prices) || '';
+  body.prices = (!nextPrices && prevPrices) ? prevPrices : nextPrices;
   body.language = currentLanguage();
   body.reasoning_effort = currentReasoning();
   body.tier = currentTier();
