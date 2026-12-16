@@ -213,7 +213,12 @@ def background_compress(sid):
 
     def worker():
         try:
-            compress_session(sid)
+            if compress_session(sid):
+                try:
+                    from . import memory as memory_store
+                    memory_store.warm_async(sid)
+                except Exception as exc:
+                    app.logger.warning("记忆索引预热失败：%s", exc)
             _compress_fail_at.pop(sid, None)
         except Exception as exc:
             _compress_fail_at[sid] = time.time()

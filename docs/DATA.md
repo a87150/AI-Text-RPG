@@ -6,6 +6,7 @@
     ├── <会话 id>.json          一局对话
     ├── stories/<故事 id>.json   故事模板
     ├── snapshots/<会话 id>/     存档点，每个会话留 10 份
+    ├── memory/<会话 id>.json    长期记忆索引缓存，删掉会重建
     ├── covers/                 封面原图
     │   └── thumbs/             160px 缩略图，列表用
     └── settings.json          模型、Key、参数、档位、身份库
@@ -30,7 +31,9 @@
       "compressed_upto": 12,
       "pending_character": null,
       "characters": [
-        {"name": "甲", "role": "守灯人，话少，记仇。", "state": "此刻的状态", "history": ["最近的变化"]}
+        {"name": "甲", "role": "守灯人，话少，记仇。", "state": "此刻的状态",
+         "history": ["最近的变化"], "voice": "vivian", "style": "冷淡",
+         "talkativeness": 30}
       ],
       "status": {
         "present": ["甲"], "away": ["丙"],
@@ -57,7 +60,7 @@ facts 里 state 为 resolved 的是被取代的旧说法：注入和面板都只
 留信息全的那条。manual 为 true 的是你从面板手填的，跟模型自己记的走同一本账，
 只是上限放宽（手填 200 条，自动记账 40 条封顶），合并时也优先保留。
 
-character 的 state 和 history 由模型每轮的「【变化】」维护；第 0 个角色决定 ai_name 和 ai_role。
+character 的 state 和 history 由模型每轮的「【变化】」维护；第 0 个角色决定 ai_name 和 ai_role。voice、style、talkativeness 是用户在角色卡上设的，模型不覆盖；老数据缺 talkativeness 时按 50 读。
 
 一般模式下 assistant 消息只有 narrator。角色扮演模式下多一个 lines 数组，每个开口的角色一条
 {"speaker", "text"}，按发言顺序排；渲染时一人一个气泡。旧的单发言人数据用 speaker + content，
@@ -113,7 +116,7 @@ POST /api/sessions/<sid>/branch {"index": n}
 
 ## 故事 JSON
 
-结构和会话基本一致，只是没有 messages、status、facts、summary。它在「开新局」时被复制成新会话的初始设定。
+结构和会话基本一致，只是没有 messages、status、facts、summary。它在「开新局」时被复制成新会话的初始设定。角色表沿用会话里的字段，所以话痨值和音色/语气也随故事保存、导出、导入。
 
 导出的故事文件在外层带 `"kind": "daimian-story"` 和 `"version": 1`，里面是故事字段的字符串、
 `characters` 和 `lore`；id、封面、时间戳不带。导入只认这个 kind，新建 id，字段按白名单读取，
@@ -149,6 +152,7 @@ cover 只存文件名，路径由 DATA_DIR 推，换机器能跑。cover_history
       "backup": {"enabled": false, "every_hours": 24},
       "prices": {"deepseek-flash": [1.00, 4.00, 0.02, "CNY"]},
       "image": {"url": "", "timeout": 180},
+      "memory": {"enabled": false, "model": "nomic-embed-text", "top_k": 3},
       "speech": {"mode": "stream", "model": "models/qwen3-custom.tmod",
                  "device": "auto", "voice": "vivian",
                  "voices": "旁白=vivian\n*=vivian",
@@ -160,6 +164,7 @@ cover 只存文件名，路径由 DATA_DIR 推，换机器能跑。cover_history
     }
 
 image 是生图的 ComfyUI 配置，url 留空会回退到 LT_COMFY 环境变量。
+memory 是长期记忆开关、本地 Ollama 嵌入模型和每次带回的条数；它的索引缓存放在 `data/memory/`，见 CONFIG.md。
 speech 是朗读配置，交给常驻的 vox 合成进程（rp/vox_worker.py），见 CONFIG.md。
 
 voices 是「角色=音色」表，按角色换内置发音人；styles 是「风格名=自然语言描述」表，
@@ -233,6 +238,7 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
     POST   /api/personas                  存一条身份（同名覆盖）
     DELETE /api/personas/<name>           删掉一个身份
     POST   /api/writing                   保存写作参数 / 模式 / 思考强度 / 档位
+    POST   /api/memory                    保存长期记忆开关 / 嵌入模型 / 检索条数
     GET    /api/models                    本地可用模型
     POST   /api/model                     切换模型
     GET    /api/providers                 提供方列表（Key 不回显）

@@ -273,7 +273,7 @@ export async function openSettings(opts = {}) {
   renderLoreList();
   draftChars = JSON.parse(JSON.stringify(s.characters || []));
   if (!draftChars.length) {
-    draftChars = [{ name: '', role: '', state: '', history: [] }];
+    draftChars = [{ name: '', role: '', state: '', history: [], talkativeness: 50 }];
   }
   renderCharacterList();
   setStatus('');
@@ -603,6 +603,10 @@ export async function saveSettings() {
       state: (c.state || '').trim(),
       voice: (c.voice || '').trim(),
       style: (c.style || '').trim(),
+      talkativeness: (c.talkativeness === '' || c.talkativeness == null
+        || !Number.isFinite(Number(c.talkativeness)))
+        ? 50
+        : Math.max(0, Math.min(100, Math.round(Number(c.talkativeness)))),
       history: c.history || [],
     }))
     .filter((c) => c.name);
@@ -723,7 +727,7 @@ function allSteps() {
     .filter(({ c }) => (c.name || '').trim() || (c.role || '').trim());
   if (!usable.length) {
     // 一张卡都没有就留一张空卡给生成用；别每调一次多插一张
-    if (!draftChars.length) draftChars.push({ name: '', role: '', state: '', history: [] });
+    if (!draftChars.length) draftChars.push({ name: '', role: '', state: '', history: [], talkativeness: 50 });
     usable = [{ c: draftChars[0], index: 0 }];
   }
   for (const { index } of usable) steps.push({ field: 'character', index });
@@ -793,7 +797,7 @@ function addCast(data) {
       if (!(have.role || '').trim() && person.role) have.role = person.role;
       continue;
     }
-    draftChars.push({ name, role: person.role || '', state: '', history: [] });
+    draftChars.push({ name, role: person.role || '', state: '', history: [], talkativeness: 50 });
     added += 1;
   }
   if (added) renderCharacterList();

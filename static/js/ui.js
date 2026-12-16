@@ -350,10 +350,33 @@ export function renderCharacterEditor(box, list, onChange) {
     style.value = c.style || '';
     style.onchange = () => { c.style = style.value; };
 
-    // 名字、音色、语气并排：各占一行会把卡撑得很长，三张卡就拉成一屏
+    // 话痨值：0 几乎不主动开口，100 最主动；模型在圆桌里按这个决定谁更主动
+    const talkBox = document.createElement('label');
+    talkBox.className = 'cc-talk';
+    talkBox.title = '话痨值：0 几乎不主动开口，100 最主动；默认 50';
+    const talkLabel = document.createElement('span');
+    talkLabel.textContent = '话痨';
+    const talk = document.createElement('input');
+    talk.type = 'number';
+    talk.className = 'cc-input';
+    talk.min = '0';
+    talk.max = '100';
+    talk.step = '5';
+    talk.placeholder = '50';
+    talk.setAttribute('aria-label', '话痨值，0 到 100');
+    talk.value = c.talkativeness == null ? '' : c.talkativeness;
+    talk.oninput = () => {
+      if (talk.value === '') { c.talkativeness = 50; return; }
+      const n = Number(talk.value);
+      c.talkativeness = Number.isFinite(n)
+        ? Math.max(0, Math.min(100, Math.round(n))) : 50;
+    };
+    talkBox.append(talkLabel, talk);
+
+    // 名字、音色、语气、话痨值并排：各占一行会把卡撑得很长，三张卡就拉成一屏
     const says = document.createElement('div');
     says.className = 'cc-says';
-    says.append(name, voice, style);
+    says.append(name, voice, style, talkBox);
 
     // 这一档最多记几项：写超了模型看不到，不能让人白写
     const capCells = (state.conf && state.conf.tier_limits || {}).cells || 0;
@@ -374,7 +397,7 @@ export function renderCharacterEditor(box, list, onChange) {
     add.className = 'cc-add';
     add.textContent = '＋ 添加角色';
     add.onclick = () => {
-      list.push({ name: '', role: '', state: '', history: [] });
+      list.push({ name: '', role: '', state: '', history: [], talkativeness: 50 });
       onChange();
     };
     box.appendChild(add);
@@ -438,6 +461,7 @@ async function loadSnapshots(sid, box) {
 const SEG_LABEL = {
   rules: '写法', characters: '角色', user_role: '主角', summary: '前情',
   status: '处境', world: '世界观', language: '语言', identity: '身份', facts: '账本',
+  memory: '旧事检索',
 };
 const SEG_COLOR = ['#7aa2f7', '#9ece6a', '#e0af68', '#bb9af7', '#7dcfff',
   '#f7768e', '#2ac3de', '#c0caf5', '#565f89'];

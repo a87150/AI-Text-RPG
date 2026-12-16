@@ -194,7 +194,9 @@ window.addEventListener('unhandledrejection', function (e) {
       <div class="hint">选一个就套用到上面这几项（只改表单，点「保存」才写进这一局/故事）；「存为身份」用当前这几项，同名会覆盖。</div>
     </div>
 
-    <div class="field"><label id="char-label">AI 角色</label><div class="char-list" id="char-list"></div></div>
+    <div class="field"><label id="char-label">AI 角色</label><div class="char-list" id="char-list"></div>
+      <div class="hint">角色行里的「话痨」是 0–100：越高越常主动开口，越低越安静，默认 50。这个值只影响模型怎么分配戏份，不替代你的输入。</div>
+    </div>
 
     <div class="field">
       <div class="field-head">
@@ -639,6 +641,21 @@ window.addEventListener('unhandledrejection', function (e) {
         <div class="prefs-actions">
           <span class="prefs-note" data-note="writing"></span>
           <button type="button" class="prefs-save" data-save="writing">保存写作参数</button>
+        </div>
+      </div>
+    </details>
+    <details class="prefs-sec" data-sec="memory">
+      <summary>长期记忆</summary>
+      <div class="prefs-body">
+        <label class="prefs-check"><input type="checkbox" id="mem-enabled"> 启用长期记忆（用向量检索把已折叠的旧对话找回来）</label>
+        <div class="grid2">
+          <div class="field"><label for="mem-model">嵌入模型（本地 Ollama）</label><input id="mem-model" type="text" maxlength="80" placeholder="nomic-embed-text" spellcheck="false"></div>
+          <div class="field"><label for="mem-topk">每次带回的旧片段数</label><input id="mem-topk" type="number" min="1" max="8" step="1"></div>
+        </div>
+        <div class="hint">只检索已经压进摘要的旧对话，当前的最近消息不重复塞。索引缓存在 data/memory/（会进备份），第一次启用或旧对话被压缩后会在后台建索引。嵌入走本机 Ollama，需要先 <code>ollama pull nomic-embed-text</code>；模型不可用时不影响正常聊天。</div>
+        <div class="prefs-actions">
+          <span class="prefs-note" data-note="memory"></span>
+          <button type="button" class="prefs-save" data-save="memory">保存记忆设置</button>
         </div>
       </div>
     </details>

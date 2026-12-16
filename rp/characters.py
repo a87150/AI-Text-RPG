@@ -17,6 +17,17 @@ def guess_name(text):
 
 
 CHARACTER_HISTORY_KEEP = 4    # 每个角色保留的最近变化条数
+TALK_DEFAULT = 50             # 话痨值：0 几乎不主动开口，100 最主动，50 按平常
+
+def talkativeness_of(value):
+    """话痨值只收 0~100 的整数；空值、坏值都按默认 50。"""
+    if isinstance(value, bool):
+        return TALK_DEFAULT
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return TALK_DEFAULT
+    return max(0, min(100, number))
 
 # 模型会把「无」「暂无」当成名字写出来，这些不是人
 _BAD_NAMES = {"无", "没有", "暂无", "未知", "不详", "空", "none", "null",
@@ -171,6 +182,7 @@ def ensure_characters(sess):
                 # 这个角色朗读时用哪个音色。空 = 走设置里的音色表 / 默认音色
                 "voice": (item.get("voice") or "").strip()[:40],
                 "style": (item.get("style") or "").strip()[:60],
+                "talkativeness": talkativeness_of(item.get("talkativeness")),
                 "history": [h for h in (item.get("history") or [])
                             if isinstance(h, str)][-CHARACTER_HISTORY_KEEP:],
             })
@@ -191,6 +203,8 @@ def ensure_characters(sess):
         for key in ("state", "voice", "style"):
             if item[key]:
                 base[key] = item[key]
+        if item["talkativeness"] != TALK_DEFAULT:
+            base["talkativeness"] = item["talkativeness"]
         for h in item["history"]:
             if h not in base["history"]:
                 base["history"].append(h)
@@ -213,6 +227,8 @@ def ensure_characters(sess):
         for key in ("state", "voice", "style"):
             if c[key]:
                 keep[key] = c[key]
+        if c["talkativeness"] != TALK_DEFAULT:
+            keep["talkativeness"] = c["talkativeness"]
         for h in c["history"]:
             if h not in keep["history"]:
                 keep["history"].append(h)
@@ -344,9 +360,10 @@ def upsert_character(sess, data):
         "role": (data.get("role") or "").strip()[:400],
         "state": (data.get("relation") or "").strip()[:120],
         "history": [],
-        # 音色归用户所有，模型给的 data 里没有这个字段，别让它被覆盖
+        # 音色和话痨值归用户所有，模型给的 data 里没有这几个字段，别让它被覆盖
         "voice": "",
         "style": "",
+        "talkativeness": TALK_DEFAULT,
     })
     return (name, True)
 

@@ -235,6 +235,13 @@ IMAGE_DEFAULTS = {"url": "", "timeout": 180}
 _image = dict(IMAGE_DEFAULTS)
 IMAGE_BOUNDS = {"timeout": (30, 1200)}
 
+# 长期记忆：只把已经压进摘要的旧对话切成块，用本地嵌入模型做检索。
+# 默认关：没装嵌入模型的机器不该每轮多一次网络请求。
+MEMORY_DEFAULTS = {"enabled": False, "model": "nomic-embed-text", "top_k": 3}
+_memory = dict(MEMORY_DEFAULTS)
+MEMORY_TOP_K_BOUNDS = (1, 8)
+MEMORY_MODEL_MAX = 80
+
 # 语音走 vox-tts：C++ 引擎，不依赖 torch，权重 mmap 自单个 .tmod 文件。
 #   pip install vox-tts                       # 轮子只到 cp313，主应用跑 3.14 时要另找解释器
 #   python -m vox.build --model <HF 目录> --dtype bf16 --quant q8 -o models/x.tmod
@@ -661,6 +668,33 @@ def save_image_conf(data):
     persist_settings()
     return snapshot
 
+
+def memory_conf():
+    with _model_lock:
+        return dict(_memory)
+
+
+def save_memory(data, persist=True):
+    if not isinstance(data, dict):
+        return memory_conf()
+    with _model_lock:
+        if isinstance(data.get("enabled"), bool):
+            _memory["enabled"] = data["enabled"]
+        if "model" in data:
+            model = str(data.get("model") or "").strip()[:MEMORY_MODEL_MAX]
+            _memory["model"] = model or MEMORY_DEFAULTS["model"]
+        if "top_k" in data:
+            try:
+                n = int(data["top_k"])
+            except (TypeError, ValueError):
+                n = _memory["top_k"]
+            lo, hi = MEMORY_TOP_K_BOUNDS
+            _memory["top_k"] = max(lo, min(hi, n))
+        snapshot = dict(_memory)
+    if persist:
+        persist_settings()
+    return snapshot
+
 def speech_conf():
     with _model_lock:
         return dict(_speech)
@@ -888,6 +922,7 @@ def persist_settings():
         "prices": _prices_override or (prev.get("prices") or {}),
         "prices_deleted": sorted(_prices_deleted),
         "image": _image if _loaded else (prev.get("image") or dict(IMAGE_DEFAULTS)),
+        "memory": _memory if _loaded else (prev.get("memory") or dict(MEMORY_DEFAULTS)),
         "speech": _speech if _loaded else (prev.get("speech") or dict(SPEECH_DEFAULTS)),
         "personas": _personas if _loaded else (prev.get("personas") or []),
     }
@@ -969,6 +1004,8 @@ def load_settings():
         for field, default in defaults.items():
             if field in saved:
                 bucket[field] = saved[field]
+    if isinstance(data.get("memory"), dict):
+        save_memory(data["memory"], persist=False)
 
     # 盘上的旧结构要归一下：不然 persist_settings() 会把它原样写回去，
     # speech_conf() 里那套迁移就永远只能在读的时候救一下，写回去又是旧的

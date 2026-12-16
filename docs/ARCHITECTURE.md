@@ -15,6 +15,7 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
     rp/prompts/                 提示词：system 怎么拼、状态格式、规则文案
     rp/characters.py            回合解析：把模型输出拆成旁白/台词/状态/新角色
     rp/context.py               上下文长度计算与压缩
+    rp/memory.py                长期记忆：旧对话切片、Ollama 嵌入与检索
     rp/storage.py               会话 JSON 读写 + 每会话一把锁
     rp/stories.py               故事 JSON 读写、建局时快照给会话
     rp/snapshots.py             存档点
@@ -22,7 +23,8 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
     rp/backup.py                data/ 打包成 zip
     rp/config.py                常量、模型配置、写作参数、档位、持久化
 
-依赖方向是单向的：api 依赖下面所有模块，下面的模块只依赖 config 和 llm，没有循环。
+依赖方向总体是单向的：api 汇总各模块，下层之间按职责互相调用但没有循环。
+长期记忆 `rp/memory.py` 只依赖 config 和 storage，由 prompts 在拼系统提示词时调用、由 api 管理索引；它不反向依赖提示词模块。
 
 ## 一次对话的完整流程
 

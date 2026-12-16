@@ -348,6 +348,34 @@ function fillWritingForm() {
   syncCreativitySeg();
 }
 
+function fillMemoryForm() {
+  const m = (state.conf && state.conf.memory) || {};
+  const enabled = $('#mem-enabled');
+  if (enabled) enabled.checked = !!m.enabled;
+  const model = $('#mem-model');
+  if (model) model.value = m.model || 'nomic-embed-text';
+  const topk = $('#mem-topk');
+  if (topk) topk.value = m.top_k || 3;
+}
+
+async function saveMemoryConf() {
+  const enabled = $('#mem-enabled');
+  const model = $('#mem-model');
+  const topk = $('#mem-topk');
+  const body = {
+    enabled: !!(enabled && enabled.checked),
+    model: model ? model.value.trim() : '',
+    top_k: topk ? Number(topk.value) : 3,
+  };
+  try {
+    const res = await api('/api/memory', { method: 'POST', body });
+    state.conf = Object.assign({}, state.conf, { memory: res.memory || res });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function currentReasoning() {
   return (state.conf && state.conf.reasoning_effort) || 'medium';
 }
@@ -759,7 +787,7 @@ function syncSpeechModeSeg() {
 }
 
 const SAVE_LABELS = { mode: '模式', model: '模型设置', writing: '写作参数',
-  image: '生图设置', speech: '语音设置' };
+  image: '生图设置', speech: '语音设置', memory: '记忆设置' };
 
 /** 分节保存共用一条路径：表单里的值本来就是一份，分开提交只会多出两条出错分支。 */
 async function saveSection(btn) {
@@ -770,6 +798,7 @@ async function saveSection(btn) {
   let ok = false;
   if (sec === 'image') ok = await saveImageConf();
   else if (sec === 'speech') ok = await saveSpeechConf();
+  else if (sec === 'memory') ok = await saveMemoryConf();
   else ok = await saveWriting(true);
   if (btn) { btn.disabled = false; btn.textContent = '保存' + label; }
   if (note) {
@@ -886,6 +915,7 @@ function openPrefs() {
     fillProviderForm();
     fillModelSelect();
     fillWritingForm();
+    fillMemoryForm();
     fillImageForm();
     fillSpeechForm();
     bindJsonButtons();

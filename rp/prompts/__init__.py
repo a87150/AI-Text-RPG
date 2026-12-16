@@ -10,7 +10,8 @@ from difflib import SequenceMatcher
 from string import Template
 
 from ..characters import (ensure_characters, guess_name, role_labels, scene_split,
-                          state_cells)
+                          state_cells, talkativeness_of, TALK_DEFAULT)
+from .. import memory as memory_store
 from ..config import (RATING_LINES, STYLE_PRESETS, creativity, gen_defaults, mode_for,
                       tier, tier_limits, writing)
 from ..llm import strip_status_leaks, strip_thinking
@@ -253,6 +254,10 @@ def build_character_block(chars, speaker=None, status=None):
         on, off = list(chars), []
     role_cap = tier_limits()["role_chars"]     # 小模型吃长设定会串味
     lines = []
+    talks = [talkativeness_of(c.get("talkativeness")) for c in on]
+    if any(t != TALK_DEFAULT for t in talks):
+        lines.append("【话痨值：0 几乎不主动开口，100 最主动；没标的一律按 50。"
+                     "值高的人更常主动开口，值低的人可以只写「没有任何举动」收住】")
     for c in sorted(on, key=lambda c: 0 if c["name"] == speaker else 1):
         raw = (c.get("role") or "").strip()
         role = (clip(raw, role_cap, "…（这条设定还有后续，此处只是节选）")
@@ -269,6 +274,9 @@ def build_character_block(chars, speaker=None, status=None):
             state = (c["history"][-1] or "").strip()      # 老会话只写过 history
         if state:
             lines.append("｜状态：%s" % state)
+        talk = talkativeness_of(c.get("talkativeness"))
+        if talk != TALK_DEFAULT:
+            lines.append("｜话痨值：%d" % talk)
     if off:
         lines.append("◆ 不在这一场（已经离开，不要让他们出现在这一轮）：%s"
                      % "、".join(c["name"] for c in off))
@@ -388,6 +396,9 @@ def build_system_prompt(sess, speaker=None, parts_out=None):
         add("user_role", who + "\n" + sess["user_role"])
     if sess.get("summary"):
         add("summary", "【前情提要（更早发生过的事）】" + "\n" + sess["summary"])
+    _memory = memory_store.recall_block(sess)
+    if _memory:
+        add("memory", _memory)
     scene = build_status_scene(sess)
     if scene:
         add("status", "【此刻的处境】" + "\n" + scene)

@@ -35,6 +35,7 @@ import rp.storage as rp_storage  # noqa: E402
 import rp.stories as rp_stories
 import rp.covers as rp_covers  # noqa: E402
 import rp.snapshots as rp_snapshots  # noqa: E402
+import rp.memory as rp_memory  # noqa: E402
 
 FAILED = []
 
@@ -1144,9 +1145,9 @@ def main():
     # 33. 设置面板是折叠节，备份并进来了，不再有第二个弹窗
     _html = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
     # 默认模式那节已去掉：模式在建局和各自的「设定」里切
-    # 文本模型、生图、语音拆成三节之后，加上外观、写作、备份一共六节
+    # 文本模型、生图、语音拆成三节之后，加上外观、写作、长期记忆、备份一共七节
     _secs33 = _html.count('<details class="prefs-sec"')
-    check("设置分成六个折叠节", _secs33 == 6, str(_secs33))
+    check("设置分成七个折叠节", _secs33 == 7, str(_secs33))
     check("每节都有标题和内容",
           _html.count("<summary>") == _secs33
           and _html.count('class="prefs-body"') == _secs33)
@@ -1365,11 +1366,11 @@ def main():
 
     check("export 都顶格（没被吞进函数体）", not _js_bad, ", ".join(_js_bad[:4]))
 
-    check("各节各有保存按钮", _html.count('class="prefs-save"') == 4,
-      str(_html.count('class="prefs-save"')))  # 生图、语音并进模型段，保存按钮各管各的
+    check("各节各有保存按钮", _html.count('class="prefs-save"') == 5,
+      str(_html.count('class="prefs-save"')))  # 生图、语音、记忆各自保存
     check("保存按钮分别标注",
       all('data-save="%s"' % k in _html
-          for k in ("model", "writing", "image", "speech")))
+          for k in ("model", "writing", "image", "speech", "memory")))
     check("外观节没有多余保存按钮", 'data-save="look"' not in _html)
 
     # 遮罩关闭必须同时看按下点，否则从弹窗里拖到遮罩上松手会整窗消失
@@ -4220,6 +4221,118 @@ def main():
     _p111 = rp_prompts.status_prompt({'user_state': '好感度：1/100', 'user_name': '谭谈'})
     check('提示词点名主角也要写', '主角也要写' in _p111 and '谭谈' in _p111)
     check('提示词要求每人一行', '单独占一行' in _p111)
+
+    # 112. 话痨值：0~100，默认 50；不改变老数据，也不改变默认角色的提示词。
+    rp_config.save_memory({"enabled": False}, persist=False)
+    check("话痨值空值默认 50", rp_characters.talkativeness_of(None) == 50
+          and rp_characters.talkativeness_of("") == 50)
+    check("话痨值越界夹到 0~100", rp_characters.talkativeness_of(-5) == 0
+          and rp_characters.talkativeness_of(999) == 100)
+    _talk_sess = {"characters": [{"name": "甲", "role": "a", "talkativeness": 80},
+                                 {"name": "甲", "role": "b", "talkativeness": 50}]}
+    _talk_chars = rp_characters.ensure_characters(_talk_sess)
+    check("重复角色合并保留非默认话痨值",
+          len(_talk_chars) == 1 and _talk_chars[0]["talkativeness"] == 80,
+          str(_talk_chars))
+    _talk_sess2 = {"id": "talktest001", "mode": "rp", "messages": [],
+                   "characters": [{"name": "甲", "role": "x", "talkativeness": 90}]}
+    _talk_prompt = rp_prompts.build_system_prompt(_talk_sess2)
+    check("非默认话痨值进提示词",
+          "话痨值" in _talk_prompt and "话痨值：90" in _talk_prompt)
+    _talk_sess3 = {"id": "talktest002", "mode": "rp", "messages": [],
+                   "characters": [{"name": "乙", "role": "x", "talkativeness": 50}]}
+    check("默认话痨值不占提示词", "话痨值" not in rp_prompts.build_system_prompt(_talk_sess3))
+
+    _talk_sid = client.post("/api/sessions", json={}).get_json().get("id")
+    _talk_saved = client.put("/api/sessions/" + _talk_sid, json={
+        "characters": [{"name": "甲", "role": "x", "talkativeness": 88, "history": []}]})
+    _talk_data = _talk_saved.get_json() or {}
+    check("会话保存保留话痨值",
+          ((_talk_data.get("characters") or [{}])[0]).get("talkativeness") == 88,
+          str(_talk_data.get("characters")))
+    client.delete("/api/sessions/" + _talk_sid)
+
+    _talk_story = rp_stories.new_story("话痨测试")
+    _talk_copy = rp_storage.new_session()
+    _talk_copy["characters"] = [{"name": "甲", "role": "x", "state": "", "history": [],
+                               "voice": "", "style": "", "talkativeness": 77}]
+    rp_stories.update_from(_talk_story, _talk_copy)
+    _talk_applied = rp_stories.apply_to(rp_storage.new_session(), _talk_story)
+    check("故事保存和应用都保留话痨值",
+          _talk_story["characters"][0]["talkativeness"] == 77
+          and _talk_applied["characters"][0]["talkativeness"] == 77)
+
+    _html_talk = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _ui_talk = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    check("角色卡上能改话痨值", "cc-talk" in _ui_talk and "话痨值" in _ui_talk
+          and "mem-enabled" in _html_talk and "data-save=\"memory\"" in _html_talk)
+
+    # 113. 长期记忆：离线用假嵌入验证「建索引 -> 检索 -> 进提示词 -> 关掉即消失」。
+    _mem_before = rp_config.memory_conf()
+    _mem_api = client.post("/api/memory", json={"enabled": True, "model": "test-embed",
+                                                    "top_k": 99})
+    _mem_json = (_mem_api.get_json() or {}).get("memory") or {}
+    check("记忆设置能保存并夹住条数",
+          _mem_json.get("enabled") is True and _mem_json.get("top_k") == 8
+          and _mem_json.get("model") == "test-embed", str(_mem_json))
+    check("配置接口带出记忆设置",
+          ((client.get("/api/config").get_json() or {}).get("memory") or {}).get("model")
+          == "test-embed")
+    _mem_disk = json.loads((pathlib.Path(rp_config.DATA_DIR) / "settings.json").read_text(
+        encoding="utf-8")).get("memory") or {}
+    check("记忆设置会落盘", _mem_disk.get("enabled") is True
+          and _mem_disk.get("model") == "test-embed", str(_mem_disk))
+    rp_config.load_settings()
+    check("重读设置后记忆配置还在",
+          rp_config.memory_conf().get("model") == "test-embed")
+    _mem_sess = rp_storage.new_session("记忆测试", mode="rp")
+    _mem_sess["messages"] = [
+        {"role": "user", "content": "去码头看看船"},
+        {"role": "assistant", "narrator": "", "content": "",
+         "lines": [{"speaker": "甲", "text": "码头上的风很大。"}]},
+        {"role": "assistant", "narrator": "", "content": "",
+         "lines": [{"speaker": "甲", "text": "面馆还没关门。"}]},
+        {"role": "user", "content": "码头那边还有船吗？"},
+    ]
+    _mem_sess["compressed_upto"] = 3
+    rp_storage.save_session(_mem_sess)
+    _mem_old, _mem_upto = rp_memory._old_messages(_mem_sess)
+    _orig_embed = rp_memory._embed
+    def _fake_embed(texts):
+        out = []
+        for text in texts:
+            if "码头" in str(text):
+                out.append([1.0, 0.0])
+            elif "面" in str(text):
+                out.append([0.0, 1.0])
+            else:
+                out.append([0.7, 0.7])
+        return out
+    rp_memory._embed = _fake_embed
+    rp_memory.reset_failure()
+    rp_memory._build_index(_mem_sess, _mem_old, _mem_upto, "test-embed")
+    _mem_path = rp_memory.index_path(_mem_sess["id"])
+    check("旧对话建成独立索引文件", bool(_mem_path) and os.path.isfile(_mem_path))
+    _mem_block = rp_memory.recall_block(_mem_sess)
+    check("检索只带回相关旧片段",
+          "旧事检索" in _mem_block and "码头" in _mem_block
+          and "面馆" not in _mem_block
+          and "码头那边还有船吗" not in _mem_block, _mem_block)
+    _mem_prompt = rp_prompts.build_system_prompt(_mem_sess)
+    check("旧事检索进系统提示词",
+          "【旧事检索" in _mem_prompt and "码头" in _mem_prompt)
+    rp_config.save_memory({"enabled": False}, persist=False)
+    check("关闭长期记忆后提示词不带检索块",
+          "【旧事检索" not in rp_prompts.build_system_prompt(_mem_sess))
+    _mem_saved = rp_memory._read_index(_mem_sess["id"]) or {}
+    _mem_changed = json.loads(json.dumps(_mem_old))
+    _mem_changed[0]["content"] = "去码头看看，顺便买鱼"
+    check("旧消息改过后索引立即失效",
+          not rp_memory._valid(_mem_saved, _mem_changed, _mem_upto, "test-embed"))
+    rp_memory._embed = _orig_embed
+    rp_memory.reset_failure()
+    rp_config.save_memory(_mem_before, persist=True)
+
     shutil.rmtree(TMP_DIR, ignore_errors=True)
     if FAILED:
         print("")

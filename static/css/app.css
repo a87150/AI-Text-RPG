@@ -1461,10 +1461,13 @@ body.story-view #btn-search { display: none; }
 .field-pair > .field { flex: 1; min-width: 0; }
 
 /* 角色卡上的名字、音色、语气并排 */
-.cc-says { display: flex; gap: 8px; }
+.cc-says { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cc-says > .cc-input { flex: 1; min-width: 0; }
 /* 名字框比两个下拉宽一点：下拉里的选项文字短，名字要写得下 */
 .cc-says > input.cc-input { flex: 1.5; }
+.cc-talk { display: flex; align-items: center; gap: 4px; flex: none; margin-bottom: 6px; }
+.cc-talk span { font-size: var(--fs-s); color: var(--text-mute); white-space: nowrap; }
+.cc-talk .cc-input { width: 62px; margin-bottom: 0; padding: 6px 4px; text-align: center; }
 
 /* ---------- 设置面板里的键值表格 ---------- */
 .tbl-wrap {

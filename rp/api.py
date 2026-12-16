@@ -33,6 +33,7 @@ from .config import (
     clear_persist_error, persist_error,
     CURRENCY_SIGN,
     image_conf, prices, prices_text, save_image_conf, save_prices, save_speech_conf,
+    memory_conf, save_memory,
     SPEECH_VOICES,
     speech_conf,
     list_local_models, load_settings, mode_for, mode_of, provider_public,
@@ -69,6 +70,7 @@ from .prompts import (
     build_system_prompt, clean_generated, ensure_original_kept, input_density,
 )
 from . import covers as cover_store
+from . import memory as memory_store
 from .stories import (
     apply_to, delete_story, list_stories, load_story, new_story, save_story,
     update_from, fill_names, STORY_FIELDS,
@@ -288,6 +290,7 @@ def api_config():
         "prices": prices_text(),
         "prices_default": PRICES,
         "image": image_conf(),
+        "memory": memory_conf(),
         "speech": speech_conf(),
         # 角色卡上的音色/风格下拉直接用这份，别让前端自己解析那张表
         "speech_voices": list(SPEECH_VOICES),
@@ -368,6 +371,14 @@ def api_writing_reset():
     return jsonify({"writing": reset_settings(), "mode": mode_of(),
                     "reasoning_effort": reasoning_effort(), "tier": tier(),
                     "creativity": creativity()})
+
+
+@app.post("/api/memory")
+def api_memory():
+    data = request.get_json(silent=True) or {}
+    conf = save_memory(data)
+    memory_store.reset_failure()
+    return jsonify({"memory": conf})
 
 @app.get("/api/personas")
 def api_personas():
@@ -601,7 +612,11 @@ def api_create_session():
     if isinstance(data.get("characters"), list):
         sess["characters"] = [
             {"name": str(c.get("name") or ""), "role": str(c.get("role") or ""),
-             "state": str(c.get("state") or ""), "history": c.get("history") or []}
+             "state": str(c.get("state") or ""),
+             "voice": str(c.get("voice") or ""),
+             "style": str(c.get("style") or ""),
+             "talkativeness": c.get("talkativeness", 50),
+             "history": c.get("history") or []}
             for c in data["characters"] if isinstance(c, dict)
         ][:writing()["max_characters"]]
     # 角色表可以是空的（用户没配就是没配），不能当它一定有人
@@ -1042,6 +1057,8 @@ def api_get_session(sid):
     sess = load_session(sid)
     if not sess:
         return jsonify({"error": "会话不存在"}), 404
+    if sess.get("compressed_upto"):
+        memory_store.warm_async(sid)
     sess["context_tokens"] = context_tokens(sess)
     sess["context"] = context_info(sess)
     if sess.get("story_id"):
@@ -1282,9 +1299,10 @@ def api_update_session(sid):
                     "name": str(c.get("name") or ""),
                     "role": str(c.get("role") or ""),
                     "state": str(c.get("state") or ""),
-                    # 音色和语气是用户在这张卡上选的，模型不碰
+                    # 音色、语气和话痨值是用户在这张卡上选的，模型不碰
                     "voice": str(c.get("voice") or ""),
                     "style": str(c.get("style") or ""),
+                    "talkativeness": c.get("talkativeness", 50),
                     "history": c.get("history") or [],
                 }
                 for c in data["characters"] if isinstance(c, dict)
@@ -1738,6 +1756,7 @@ def api_delete_session(sid):
     # 快照跟着会话走，不然这些孤儿目录会一直留在盘上，
     # 还会进每一个备份包里。
     shutil.rmtree(os.path.join(SNAP_DIR, sid), ignore_errors=True)
+    memory_store.forget(sid)
     return jsonify({"ok": True})
 
 @app.post("/api/sessions/<sid>/clear")
@@ -1756,6 +1775,7 @@ def api_clear_session(sid):
         # 开始算，清空后的头 N 条新消息静默不进上下文，压缩也永远返回"不用压"
         sess["compressed_upto"] = 0
         save_session(sess)
+    memory_store.forget(sid)
     return jsonify({"ok": True, "context_tokens": context_tokens(sess),
                     "context": context_info(sess)})
 
@@ -1793,6 +1813,8 @@ def api_compress_session(sid):
         sess = load_session(sid)
     finally:
         release_busy(sid)
+    if ok:
+        memory_store.warm_async(sid)
     return jsonify({
         "ok": ok,
         "summary": (sess or {}).get("summary", ""),
