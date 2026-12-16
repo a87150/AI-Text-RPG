@@ -6,7 +6,7 @@ import {
 } from './ui.js';
 import { syncCoverThumb } from './cover.js';
 import {
-  loadSessions, newRun, refreshCurrentSession, loadStories, switchSideView,
+  loadSessions, newRun, refreshCurrentSession, loadStories, switchSideView, streamOpening,
 } from './sessions.js';
 
 /* 单项重生成：记下改之前的取值，「撤销」就还原它 */
@@ -218,6 +218,8 @@ export async function openSettings(opts = {}) {
   $('#f-story-title').value = s.title || '';
   $('#f-user-name').value = s.user_name || '';
   fillUserVoice(s.user_voice, s.user_style);
+  bindPersonaControls();
+  fillPersonaSelect();
   $('#f-user-role').value = s.user_role || '';
   $('#f-world').value = s.world || '';
   $('#f-rules').value = s.rules || '';
@@ -424,6 +426,92 @@ function fillUserVoice(current, style) {
     se.appendChild(o);
   }
   se.value = style || '';
+}
+
+/* ------------------------------ 我的身份库 ------------------------------ */
+
+function fillPersonaSelect() {
+  const sel = $('#f-user-persona');
+  if (!sel) return;
+  const list = (state.conf && state.conf.personas) || [];
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = list.length ? '从身份库选一个…' : '还没有存过身份';
+  sel.appendChild(none);
+  for (const p of list) {
+    const o = document.createElement('option');
+    o.value = p.name;
+    o.textContent = p.name;
+    sel.appendChild(o);
+  }
+  sel.value = '';
+}
+
+function bindPersonaControls() {
+  const save = $('#btn-persona-save');
+  if (!save || save.dataset.bound === '1') return;
+  save.dataset.bound = '1';
+  save.onclick = savePersonaFromForm;
+  const del = $('#btn-persona-del');
+  if (del) del.onclick = deletePersonaFromForm;
+  const sel = $('#f-user-persona');
+  if (sel) sel.onchange = applyPersonaFromForm;
+}
+
+function applyPersonaFromForm() {
+  const sel = $('#f-user-persona');
+  const p = ((state.conf && state.conf.personas) || [])
+    .find((x) => x.name === ((sel && sel.value) || ''));
+  if (!p) return;
+  $('#f-user-name').value = p.name || '';
+  $('#f-user-role').value = p.role || '';
+  $('#f-user-state').value = p.state || '';
+  fillUserVoice(p.voice || '', p.style || '');
+  setStatus('已套用身份「' + p.name + '」，点「保存」生效', '');
+}
+
+async function savePersonaFromForm() {
+  const name = val('#f-user-name');
+  if (!name) { toast('先写「我扮演的角色名」', 'error'); return; }
+  const btn = $('#btn-persona-save');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/personas', {
+      method: 'POST',
+      body: {
+        name,
+        role: ($('#f-user-role').value || ''),
+        state: ($('#f-user-state').value || ''),
+        voice: val('#f-user-voice'),
+        style: val('#f-user-style'),
+      },
+    });
+    if (state.conf) state.conf.personas = res.personas || [];
+    fillPersonaSelect();
+    const sel = $('#f-user-persona');
+    if (sel) sel.value = name;
+    toast('已存进身份库：' + name, 'ok');
+  } catch (e) {
+    toast('存身份失败：' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function deletePersonaFromForm() {
+  const sel = $('#f-user-persona');
+  const name = sel ? sel.value : '';
+  if (!name) { toast('先从身份库里选一个要删的', 'error'); return; }
+  if (!confirm('从身份库删掉「' + name + '」？已经套用的这一局/故事不受影响。')) return;
+  try {
+    const res = await api('/api/personas/' + encodeURIComponent(name), { method: 'DELETE' });
+    if (state.conf) state.conf.personas = res.personas || [];
+    fillPersonaSelect();
+    toast('已从身份库删掉：' + name, 'ok');
+  } catch (e) {
+    toast('删除身份失败：' + e.message, 'error');
+  }
 }
 
 function renderCharacterList() {
@@ -859,8 +947,10 @@ export async function newRunFromSettings() {
   if (btn) btn.disabled = true;
   try {
     const storyId = editingStory || (state.session && state.session.story_id);
+    const autoOpening = !!storyId
+      && !!($('#new-run-auto-opening') && $('#new-run-auto-opening').checked);
     await saveSettings();
-    const created = await newRun(storyId, draftMode);
+    const created = await newRun(storyId, draftMode, { autoOpening });
     state.session = created;
     $('#settings-modal').classList.add('hidden');
     // 从故事视图点开新局：得真的跳到这一局，不能还停在故事设定面板上
@@ -868,6 +958,10 @@ export async function newRunFromSettings() {
     renderMessages();
     syncAll();
     await loadSessions();
+    if (autoOpening) {
+      await streamOpening(created.id);
+      await loadSessions();
+    }
     toast('已用这份设定开了新局', 'ok');
     setTimeout(() => focusComposer({ force: true }), 0);
   } catch (e) {

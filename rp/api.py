@@ -36,6 +36,7 @@ from .config import (
     SPEECH_VOICES,
     speech_conf,
     list_local_models, load_settings, mode_for, mode_of, provider_public,
+    personas, save_persona, delete_persona,
     provider_usable, reasoning_effort, save_backup_conf, save_mode,
     save_provider, save_reasoning, save_tier, save_writing, set_current_model,
     CREATIVITY_LABELS, CREATIVITY_LEVELS, CREATIVITY_TEMP,
@@ -253,6 +254,8 @@ def api_config():
         # 角色卡上的音色/风格下拉直接用这份，别让前端自己解析那张表
         "speech_voices": list(SPEECH_VOICES),
         "speech_styles": list(speech.styles_of(speech_conf()).keys()),
+        # 我的身份库：设定面板和新建对话的「我扮演」下拉要用
+        "personas": personas(),
     })
 
 def _reclaim_context():
@@ -327,6 +330,26 @@ def api_writing_reset():
     return jsonify({"writing": reset_settings(), "mode": mode_of(),
                     "reasoning_effort": reasoning_effort(), "tier": tier(),
                     "creativity": creativity()})
+
+@app.get("/api/personas")
+def api_personas():
+    """我的身份库列表。"""
+    return jsonify({"personas": personas()})
+
+@app.post("/api/personas")
+def api_save_persona():
+    """存一条身份（同名覆盖）。名字是主键，所以没有单独的改接口。"""
+    data = request.get_json(silent=True) or {}
+    try:
+        saved = save_persona(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"personas": saved})
+
+@app.delete("/api/personas/<path:name>")
+def api_delete_persona(name):
+    delete_persona(name)
+    return jsonify({"personas": personas()})
 
 @app.get("/api/search")
 def api_search():
@@ -525,6 +548,7 @@ def _bind_story(sess, story):
 @app.post("/api/sessions")
 def api_create_session():
     data = request.get_json(silent=True) or {}
+    auto_opening = bool(data.get("auto_opening"))
     story = load_story(data.get("story_id") or "")
     sess = new_session((data.get("title") or DEFAULT_TITLE).strip() or DEFAULT_TITLE,
                        mode_for({"mode": data.get("mode")}))
@@ -551,7 +575,12 @@ def api_create_session():
     sess["ai_name"] = chars[0]["name"] if chars else ""
     sess["ai_role"] = chars[0]["role"] if chars else ""
     _bind_story(sess, story)
-    seed_opening(sess)
+    if auto_opening:
+        # 这一局的开场白等前端调 /api/sessions/<sid>/opening 现写。
+        # 先把故事里那句清掉：不清的话，之后一次 PUT 会再 seed_opening 把它塞回来。
+        sess["opening"] = ""
+    else:
+        seed_opening(sess)
     save_session(sess)
     sess["context_tokens"] = context_tokens(sess)
     sess["context"] = context_info(sess)
@@ -1778,9 +1807,10 @@ def api_opening(sid):
     def generate():
         try:
             yield sse({"type": "speaker", "name": first_speaker})
+            reasoning = []
             text, attempts_used = yield from _stream_model(
                 messages, first_speaker, 0.9, MAX_OPENING_ATTEMPTS, use_rp,
-                sid=sid)
+                sid=sid, reasoning_sink=reasoning)
             if not text:
                 return
 
@@ -1794,7 +1824,7 @@ def api_opening(sid):
                 s2 = load_session(sid)
                 if s2 and not s2.get("messages"):
                     s2["messages"] = []       # 先清空，_commit_turn 往里塞第一条
-                    _commit_turn(s2, turn, use_rp)
+                    _commit_turn(s2, turn, use_rp, reasoning="".join(reasoning))
                     s2["opening"] = body
                     save_session(s2)
                     sess["messages"] = s2["messages"]
@@ -1820,13 +1850,17 @@ def api_opening(sid):
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
+# 思考过程只在界面上折叠显示，不进上下文。太长的存下来只会让会话文件膨胀。
+REASONING_MAX_CHARS = 6000
+
 def _stream_model(messages, speaker, temperature, max_attempts, use_rp,
-                  min_chars=None, sid=None, sink=None):
+                  min_chars=None, sid=None, sink=None, reasoning_sink=None):
     """把 completion_events 包成 SSE 事件流；成功时返回 (正文, 尝试次数)。
 
     用 yield from 的返回值传结果，调用方不用再写一遍同样的循环。
     sink 给了就把增量顺手收进去：用户中途点停止时，那半截得留着，
     不能因为没走到 final 就整段丢掉。
+    reasoning_sink 同理，用来把最后一次成功尝试的思考文本交回调用方。
     """
     def _stopped():
         return bool(sid) and stop_requested(sid)
@@ -1855,6 +1889,8 @@ def _stream_model(messages, speaker, temperature, max_attempts, use_rp,
         if ev["type"] == "final":
             # 服务端报多少就记多少；报不出来就是空字典，面板显示—
             metrics.record(ev.get("usage") or {}, current_target()[1], sid=sid)
+            if reasoning_sink is not None:
+                reasoning_sink[:] = [ev.get("reasoning") or ""]
             return ev["text"], ev["attempts"]
         if ev["type"] == "error":
             yield sse({"type": "error", "message": ev["message"] + "。请稍后手动重试。"})
@@ -1924,12 +1960,14 @@ def _save_partial(sid, content, speaker="", use_rp=False, cast=None):
         return sess
 
 
-def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False):
+def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning=""):
     """一轮生成之后要落盘的所有副作用：消息、状态、账本、角色、轮次、存档。
 
     resume=True 表示这是上一条回复的延续：内容拼到尾上，不新增消息，
     也不推进轮次——那还是同一轮。
+    reasoning 是这轮模型交出的思考过程，只给界面折叠看，不进上下文。
     """
+    reasoning = (reasoning or "").strip()[:REASONING_MAX_CHARS]
     msgs = s2.setdefault("messages", [])
     if resume and msgs and msgs[-1].get("role") == "assistant":
         tail = msgs[-1]
@@ -1949,6 +1987,8 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False):
         else:
             tail["narrator"] = _join_text(tail.get("narrator") or "", turn["narrator"])
         tail.pop("partial", None)
+        if reasoning:
+            tail["reasoning"] = _join_text(tail.get("reasoning") or "", reasoning)
         if turn.get("status"):
             s2["status"] = merge_status(s2.get("status"), turn["status"])
         merge_facts(s2, turn.get("facts"), s2.get("turn"))
@@ -1967,6 +2007,8 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False):
     else:
         # 系统叙述：正文放 narrator，前端渲染成旁白块
         msg = {"role": "assistant", "content": "", "narrator": turn["narrator"]}
+    if reasoning:
+        msg["reasoning"] = reasoning
     s2.setdefault("messages", []).append(msg)
     if turn.get("status"):
         s2["status"] = merge_status(s2.get("status"), turn["status"])
@@ -2147,6 +2189,7 @@ def api_chat():
     def body():
         use_rp = sess_mode == "rp"
         parts = []
+        reasoning = []
         # 先告诉前端这轮由谁发言，流式渲染才能丢掉别人抢话的段落
         yield sse({"type": "speaker", "name": speaker})
         # 硬下限会跟密度打架：thin 只要求写二十来字，却被五十字的门槛，
@@ -2154,7 +2197,7 @@ def api_chat():
         _floor = max(10, min(MIN_CHAT_CHARS, input_density(sess)[1][0]))
         answer, attempts_used = yield from _stream_model(
             messages, speaker, temperature, tier_limits()["attempts"], use_rp,
-            _floor, sid=sid, sink=parts)
+            _floor, sid=sid, sink=parts, reasoning_sink=reasoning)
 
         # 被叫停时 answer 是 None，但已经吐出来的字还留着：存成半截，
         # 否则点了停止屏幕上什么都没有，想重发都找不到地方点
@@ -2196,7 +2239,8 @@ def api_chat():
                 yield sse({"type": "error",
                            "message": "这一局在生成过程中被删掉了，刚写的内容没能存下。"})
                 return
-            _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True)
+            _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True,
+                         reasoning="".join(reasoning))
             # 状态更新要用这一轮的正文；不续写才有意义
             states_body = "" if resume_from else (
                 (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))

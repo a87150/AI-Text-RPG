@@ -8,7 +8,7 @@
     ├── snapshots/<会话 id>/     存档点，每个会话留 10 份
     ├── covers/                 封面原图
     │   └── thumbs/             160px 缩略图，列表用
-    └── settings.json          模型、Key、参数、档位
+    └── settings.json          模型、Key、参数、档位、身份库
 
 会话 id 是 12 位十六进制串，由后端生成。
 
@@ -44,7 +44,8 @@
       "messages": [
         {"role": "user", "content": "我推门进去。"},
         {"role": "assistant", "narrator": "旁白",
-         "lines": [{"speaker": "甲", "text": "台词"}, {"speaker": "乙", "text": "另一句"}]}
+         "lines": [{"speaker": "甲", "text": "台词"}, {"speaker": "乙", "text": "另一句"}],
+         "reasoning": "模型这轮的思考过程（可选，只折叠显示，不进上下文）"}
       ],
       "lore": [{"keys": "某酒馆", "content": "城南的酒馆，老板欠甲一条命。"}]
     }
@@ -60,6 +61,9 @@ character 的 state 和 history 由模型每轮的「【变化】」维护；第
 一般模式下 assistant 消息只有 narrator。角色扮演模式下多一个 lines 数组，每个开口的角色一条
 {"speaker", "text"}，按发言顺序排；渲染时一人一个气泡。旧的单发言人数据用 speaker + content，
 读取时两种都兼容。
+
+assistant 消息还可能带 `reasoning`：模型这轮交出的思考文本，最多 6000 字。只有推理模型和界面请求
+成功时才有，旧会话没有这个字段；它只给界面折叠看，不进下一轮上下文和摘要，也不算正文。
 
 status.items 是 {人名: "东西、东西"}；模型写成没有归属的一串时退回字符串，界面上标「（公共）」。
 
@@ -134,7 +138,11 @@ cover 只存文件名，路径由 DATA_DIR 推，换机器能跑。cover_history
       "speech": {"mode": "stream", "model": "models/qwen3-custom.tmod",
                  "device": "auto", "voice": "vivian",
                  "voices": "旁白=vivian\n*=vivian",
-                 "styles": "害羞=说话很小声，害羞，结巴"}
+                 "styles": "害羞=说话很小声，害羞，结巴"},
+      "personas": [
+        {"name": "林晚", "role": "夜班护士", "state": "当前好感度：40/100",
+         "voice": "vivian", "style": "温柔"}
+      ]
     }
 
 image 是生图的 ComfyUI 配置，url 留空会回退到 LT_COMFY 环境变量。
@@ -144,6 +152,10 @@ voices 是「角色=音色」表，按角色换内置发音人；styles 是「�
 风格交给模型的 instruct 参数，同一个音色能换语气（害羞、气势汹汹这类）。
 角色卡上的 voice / style、以及会话上的 user_voice / user_style 优先于这两张表，
 表里留空的那一项才回落到表和全局音色。
+
+personas 是「我的身份库」：每项 `{name, role, state, voice, style}`，按 name 去重（同名覆盖），
+最多 40 条；name 60 字、role 4000 字、state 2000 字、voice/style 40 字。不写进会话或故事，
+只在设定面板套用、或新开一局时传进本次的 user_* 字段。还原写作参数（POST /api/writing/reset）不碰它。
 
 prices 是用户在设置里改过的模型单价，只存覆盖项，没动过的模型仍走 config.py 的 `PRICES` 默认表。
 值是 [输入, 输出, 缓存命中, 币种]，每百万 token，币种是 CNY 或 USD。每个模型自带币种不折算，
@@ -160,7 +172,7 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
 
     GET    /                              首页
     GET    /api/sessions                  会话列表（只带元信息）
-    POST   /api/sessions                  新建会话，可带 story_id
+    POST   /api/sessions                  新建会话，可带 story_id / auto_opening
     GET    /api/sessions/<sid>            读完整会话
     PUT    /api/sessions/<sid>            改设定（会先存快照）
     DELETE /api/sessions/<sid>            删除
@@ -199,7 +211,10 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
 配置与维护：
 
     GET    /api/search                    全文搜索，?q= 至少两个字，?limit= 上限 200
-    GET    /api/config                    当前模型、模式、参数、档位
+    GET    /api/config                    当前模型、模式、参数、档位、身份库
+    GET    /api/personas                  我的身份库列表
+    POST   /api/personas                  存一条身份（同名覆盖）
+    DELETE /api/personas/<name>           删掉一个身份
     POST   /api/writing                   保存写作参数 / 模式 / 思考强度 / 档位
     GET    /api/models                    本地可用模型
     POST   /api/model                     切换模型

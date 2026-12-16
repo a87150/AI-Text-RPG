@@ -251,7 +251,10 @@ def completion_events(messages, base_temp, max_attempts, min_chars=0,
                 last_error = problem
                 continue
         yield {"type": "final", "text": last_raw, "attempts": attempts_used,
-               "usage": usage}
+               "usage": usage,
+               # 思考过程只给界面看，不进上下文；调用方需要时从 final 拿。
+               # 重试会重置 reasonings，所以这里只带最后一次尝试的。
+               "reasoning": "".join(reasonings)}
         return
 
     yield {"type": "error", "attempts": attempts_used,

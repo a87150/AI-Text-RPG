@@ -178,6 +178,16 @@ window.addEventListener('unhandledrejection', function (e) {
       <div class="hint">这一组是你自己的，跟每个角色卡上那一组分开。写进去什么，每轮就按这些项更新；点自己的名字能看到当前值。</div>
     </div>
 
+    <div class="field">
+      <label for="f-user-persona">我的身份库（存过的「我扮演的角色」，换故事、换局不用重写）</label>
+      <div class="model-row">
+        <select id="f-user-persona"></select>
+        <button type="button" class="prefs-btn" id="btn-persona-save">存为身份</button>
+        <button type="button" class="del-btn" id="btn-persona-del" title="删掉选中的身份" aria-label="删掉选中的身份">✕</button>
+      </div>
+      <div class="hint">选一个就套用到上面这几项（只改表单，点「保存」才写进这一局/故事）；「存为身份」用当前这几项，同名会覆盖。</div>
+    </div>
+
     <div class="field"><label id="char-label">AI 角色</label><div class="char-list" id="char-list"></div></div>
 
     <div class="field">
@@ -207,6 +217,10 @@ window.addEventListener('unhandledrejection', function (e) {
       <textarea id="f-opening" placeholder="可以让 AI 完善设定时自动生成，也可以自己写"></textarea>
     </div>
 
+
+    <label class="prefs-check new-run-auto">
+      <input type="checkbox" id="new-run-auto-opening"> 用这份设定开新局时，让 AI 按上下文写开场白（不用上面这句）
+    </label>
 
     <div class="modal-actions">
       <button id="btn-new-run" type="button">＋ 用这份设定再开一局</button>
@@ -320,6 +334,12 @@ window.addEventListener('unhandledrejection', function (e) {
       <div class="hint">对话继承故事的设定；之后在「设定」里改的只影响这一局，故事本身不变。</div>
       <div class="pick-list" id="pick-list"></div>
       <div class="pager pick-pager" id="pick-pager"></div>
+      <div class="pick-opts">
+        <label class="prefs-check"><input type="checkbox" id="pick-auto-opening"> 让 AI 按这份设定写开场白（不用设定里那句）</label>
+        <label class="pick-persona-label">我扮演
+          <select id="pick-persona"></select>
+        </label>
+      </div>
       <div class="modal-actions">
         <button type="button" id="pick-blank">从空白开始</button>
         <div class="spacer"></div>

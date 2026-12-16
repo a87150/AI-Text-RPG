@@ -1602,6 +1602,19 @@ function emptyNode(text) {
   return el;
 }
 
+/** 模型这一轮的思考：默认折叠，点开才看；不混进正文，也不进上下文。 */
+function reasoningNode(text) {
+  const wrap = document.createElement('details');
+  wrap.className = 'reasoning';
+  const head = document.createElement('summary');
+  head.textContent = '思考过程';
+  const body = document.createElement('div');
+  body.className = 'reasoning-body';
+  body.textContent = text;
+  wrap.append(head, body);
+  return wrap;
+}
+
 /** 压缩摘要：更早的剧情折叠成这样，插在被折叠那截消息的后面。 */
 function summaryNode(summary) {
   const card = document.createElement('div');
@@ -1678,6 +1691,10 @@ export function renderMessages() {
       host = document.createElement('div');
       host.className = 'turn';
       host.appendChild(narratorNode(m.narrator || m.content || '', storyName()));
+    }
+    // 模型思考放在这一轮最前面，默认收起；老会话没有 reasoning 字段就跳过
+    if (m.role === 'assistant' && (m.reasoning || '').trim()) {
+      host.insertBefore(reasoningNode(m.reasoning), host.firstChild);
     }
     host.dataset.index = index;
     // 用户喊停留下的半截：不标出来的话，看着和写完的一轮一模一样

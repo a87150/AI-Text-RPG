@@ -204,6 +204,21 @@ button:disabled { cursor: not-allowed; }
   color: var(--text-mute);
 }
 
+/* 模型的思考：默认折叠成一行，点开才看；它不属于正文 */
+.reasoning {
+  margin: 0 0 8px; border: 1px dashed var(--border);
+  border-radius: 10px; background: var(--bg-elev);
+}
+.reasoning > summary {
+  cursor: pointer; padding: 6px 12px;
+  font-size: var(--fs-s); color: var(--text-mute); user-select: none;
+}
+.reasoning-body {
+  padding: 0 12px 10px; font-size: var(--fs-s); color: var(--text-mute);
+  line-height: 1.7; white-space: pre-wrap; word-break: break-word;
+  max-height: 320px; overflow-y: auto;
+}
+
 /* 角色卡直接平铺，跟其他设定一样跟着页面滚，不要再套一层小滚动框 */
 .char-list {
   display: flex; flex-direction: column; gap: 6px; padding: 2px;
@@ -756,6 +771,17 @@ body.story-view #btn-search { display: none; }
 }
 .pick-item span { font-size: var(--fs-s); color: var(--text-mute); }
 .pick-item .pi-go { flex: none; color: var(--text-mute); font-size: var(--fs-s); }
+/* 新对话底部：是否让 AI 写开场白 / 这次用哪个身份 */
+.pick-opts {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px;
+  margin: 6px 0 2px;
+}
+.pick-persona-label {
+  display: flex; align-items: center; gap: 6px;
+  font-size: var(--fs-m); color: var(--text);
+}
+.pick-persona-label select { max-width: 240px; }
+.new-run-auto { margin-top: 2px; }
 /* 显式写了 display 的元素会盖掉 hidden 属性，得补一刀 */
 [hidden] { display: none !important; }
 /* 改过的消息留个记号：提醒后面的回复是对着旧话写的 */

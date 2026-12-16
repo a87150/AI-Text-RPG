@@ -280,6 +280,11 @@ _speech = dict(SPEECH_DEFAULTS)
 _speech_cache = True
 _backup = dict(BACKUP_DEFAULTS)
 _loaded = False        # load_settings 跑过没有：没跑过就不敢覆盖磁盘配置
+# 我的身份库（persona）：一组组「我扮演的角色」预设，同名覆盖；存 settings.json
+PERSONAS_MAX = 40
+PERSONA_LIMITS = {"name": 60, "role": 4000, "state": 2000, "voice": 40, "style": 40}
+_personas = []
+_persona_lock = threading.Lock()
 
 # 模型能力档位：决定状态行用多重的格式，能力越差给的结构要越简单
 TIERS = ("basic", "standard", "advanced")
@@ -490,6 +495,56 @@ def estimate_cost(model, usage, at=None):
         "currency": currency,
         "peak": rate > 1,
     }
+
+
+# ---------- 我的身份库（persona） ----------
+def personas():
+    """当前身份库的拷贝；同名只留一条。"""
+    with _persona_lock:
+        return [dict(p) for p in _personas]
+
+def _clean_persona(data):
+    """一条身份固定五个字段；名字是主键，不能空。"""
+    if not isinstance(data, dict):
+        raise ValueError("身份要写成对象")
+    out = {}
+    for key in ("name", "voice", "style"):
+        out[key] = str(data.get(key) or "").strip()[:PERSONA_LIMITS[key]]
+    for key in ("role", "state"):
+        out[key] = str(data.get(key) or "")[:PERSONA_LIMITS[key]]
+    if not out["name"]:
+        raise ValueError("身份名不能空")
+    return out
+
+def save_persona(data, persist=True):
+    """按名字覆盖或新增，返回整库。"""
+    global _personas
+    item = _clean_persona(data)
+    key = item["name"].casefold()
+    with _persona_lock:
+        rest = [p for p in _personas if (p.get("name") or "").casefold() != key]
+        if len(rest) >= PERSONAS_MAX:
+            raise ValueError("身份库满了（最多 %d 个）" % PERSONAS_MAX)
+        rest.insert(0, item)
+        _personas = rest
+        snapshot = [dict(p) for p in _personas]
+    if persist:
+        persist_settings()
+    return snapshot
+
+def delete_persona(name, persist=True):
+    """按名字删一条；找不到不算错。"""
+    global _personas
+    key = str(name or "").strip().casefold()
+    if not key:
+        return False
+    with _persona_lock:
+        rest = [p for p in _personas if (p.get("name") or "").casefold() != key]
+        removed = len(rest) != len(_personas)
+        _personas = rest
+    if removed and persist:
+        persist_settings()
+    return removed
 
 
 CREATIVITY_TEMP = {"standard": 0.75, "creative": 0.95, "wild": 1.1}
@@ -834,6 +889,7 @@ def persist_settings():
         "prices_deleted": sorted(_prices_deleted),
         "image": _image if _loaded else (prev.get("image") or dict(IMAGE_DEFAULTS)),
         "speech": _speech if _loaded else (prev.get("speech") or dict(SPEECH_DEFAULTS)),
+        "personas": _personas if _loaded else (prev.get("personas") or []),
     }
     tmp = "%s.%s.tmp" % (SETTINGS_PATH, uuid.uuid4().hex[:8])
     try:
@@ -932,6 +988,26 @@ def load_settings():
         _speech["model"] = SPEECH_DEFAULTS["model"]
     if not _speech.get("url"):
         _speech["url"] = SPEECH_DEFAULTS["url"]
+
+    saved_personas = data.get("personas")
+    if isinstance(saved_personas, list):
+        global _personas
+        clean = []
+        seen = set()
+        for item in saved_personas:
+            if not isinstance(item, dict):
+                continue
+            try:
+                one = _clean_persona(item)
+            except ValueError:
+                continue
+            key = one["name"].casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            clean.append(one)
+        with _persona_lock:
+            _personas = clean[:PERSONAS_MAX]
 
     saved_deleted = data.get("prices_deleted")
     if isinstance(saved_deleted, list):

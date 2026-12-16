@@ -180,7 +180,7 @@ DeepSeek 按调用时刻分档：工作日 9:00-12:00、14:00-18:00 是高峰，
 
 Ollama 是内置提供方，不需要存 Key；模型列表来自 `GET /api/models` 实时查询本地 Ollama，不在列表里的名字不会显示（以免选中一个不存在模型就 404）。
 
-**关于写盘**：`persist_settings()` 会把内存里的整份配置写回磁盘。命令行小脚本（`python -c`）从不调用 `load_settings()`，内存里全是默认值，直接写会把用户真实的 providers、Key、写作参数一起抹掉。所以 `config.py` 有一个 `_loaded` 标记：没加载过的进程只写它真正改过的那项，其余沿用磁盘原值。**新增任何写 settings.json 的代码路径，必须走 `persist_settings()`，不要自己 `os.replace`。**
+**关于写盘**：`persist_settings()` 会把内存里的整份配置写回磁盘。命令行小脚本（`python -c`）从不调用 `load_settings()`，内存里全是默认值，直接写会把用户真实的 providers、Key、写作参数一起抹掉。所以 `config.py` 有一个 `_loaded` 标记：没加载过的进程只写它真正改过的那项，其余沿用磁盘原值。**新增任何写 settings.json 的代码路径，必须走 `persist_settings()`，不要自己 `os.replace`。** 身份库 `personas` 也在这份配置里，`reset_settings()`（写作参数还原默认）不碰它。
 
 ## 环境变量
 

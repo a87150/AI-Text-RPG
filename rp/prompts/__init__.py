@@ -574,12 +574,6 @@ def build_messages(sess, speaker=None):
     lore = build_lore_block(sess, recent)
     if lore:
         messages.insert(0, {"role": "system", "content": lore})
-    turn = int(sess.get("turn") or 0)
-    if turn and turn % tier_limits()["anchor_every"] == 0:
-        anchor = build_anchor_block(sess)
-        if anchor:
-            # 贴在最近几轮之前，而不是只留在最顶上被稀释
-            messages.insert(max(1, len(messages) - 3), {"role": "system", "content": anchor})
     # 压缩不删消息，只是把游标推到摘要覆盖到的位置；
     # 消息本身留着给界面回看、导出和重写用
     history = sess.get("messages") or []
@@ -614,6 +608,18 @@ def build_messages(sess, speaker=None):
                 messages.append({"role": "assistant", "content": head + "【%s】%s" % (name, content)})
             else:
                 messages.append({"role": "assistant", "content": head + content})
+    # 人设锚定要等 history 拼完再插：在这之前 messages 里只有 system，
+    # len(messages) - 3 恒是负数，被 max(1, …) 夹成 1——等于一直贴在
+    # 系统提示词后面，根本没挪到「最近几轮」附近。找最后一条 user
+    # 消息插在它前面，让锚定挨着这一轮的输入。
+    turn = int(sess.get("turn") or 0)
+    if turn and turn % tier_limits()["anchor_every"] == 0:
+        anchor = build_anchor_block(sess)
+        if anchor:
+            at = next((i for i in range(len(messages) - 1, 0, -1)
+                       if messages[i].get("role") == "user"),
+                      max(1, len(messages) - 3))
+            messages.insert(at, {"role": "system", "content": anchor})
     level, (tlo, thi) = input_density(sess)
     if mode_for(sess) == "rp":
         # 尾巴和 rules 必须同一个口径。rules 里的合计上限按「旁白 + 每人一份」

@@ -60,7 +60,8 @@ def fake_completion_events(messages, base_temp=0.8, max_attempts=3, min_chars=0,
                            extra=None, validate=None, with_reasoning=False, **kw):
     if MODE["kind"] == "final":
         text = TURN_LORE if MODE.get("lore") else TURN_TEXT
-        yield {"type": "final", "text": text, "attempts": 1}
+        yield {"type": "final", "text": text, "attempts": 1,
+               "reasoning": "先看清现场。"}
         return
     yield {"type": "error", "attempts": 1, "message": "离线自检不调用模型", "raw": ""}
 
@@ -198,6 +199,11 @@ def main():
     check("落盘的助手消息带说话人", last["speaker"] == "甲", last)
     check("落盘的助手消息带旁白", last.get("narrator", "").startswith("雨还在下"), last)
     check("落盘内容不含抢话段落", "抢话" not in last["content"], last["content"])
+    check("模型的思考跟着助手消息存下来",
+          last.get("reasoning") == "先看清现场。", last.get("reasoning"))
+    check("思考不进上下文",
+          all("先看清现场" not in (m.get("content") or "")
+              for m in rp_prompts.build_messages(after_turn)))
     names = [c["name"] for c in after_turn["characters"]]
     check("新角色已加入角色表", "庚" in names, names)
     shen = [c for c in after_turn["characters"] if c["name"] == "甲"][0]
@@ -314,6 +320,53 @@ def main():
     stories = client.get("/api/stories").get_json()
     mine = [s for s in stories if s["id"] == saved["story_id"]]
     check("故事列表记录开过几局", bool(mine) and mine[0]["runs"] == 2, stories)
+
+    # 9b. 新建对话可以让 AI 按设定写开场白，而不是照搬设定里那句
+    auto_story = client.post("/api/stories", json={}).get_json()
+    client.put("/api/stories/" + auto_story["id"], json={
+        "title": "自动开场", "opening": "【旁白】雨夜。\n【甲】他点头。",
+        "world": "雨夜", "characters": [{"name": "甲", "role": "守灯人"}],
+        "user_name": "我", "user_role": "记者",
+    })
+    seeded = client.post("/api/sessions", json={"story_id": auto_story["id"], "mode": "rp"}).get_json()
+    check("不选自动开场时照旧用设定的开场白",
+          [m.get("role") for m in seeded.get("messages") or []] == ["assistant"],
+          seeded.get("messages"))
+    auto = client.post("/api/sessions", json={
+        "story_id": auto_story["id"], "mode": "rp", "auto_opening": True,
+    }).get_json()
+    check("选自动开场时先不放设定里的开场白",
+          (auto.get("messages") or []) == [] and (auto.get("opening") or "") == "",
+          (auto.get("messages"), auto.get("opening")))
+    MODE["kind"] = "final"
+    client.post("/api/sessions/" + auto["id"] + "/opening", json={}).get_data(as_text=True)
+    auto_done = client.get("/api/sessions/" + auto["id"]).get_json()
+    check("自动开场写完落在第一条消息和 opening 上",
+          [m.get("role") for m in auto_done.get("messages") or []][:1] == ["assistant"]
+          and "雨还在下" in ((auto_done.get("messages") or [{}])[0].get("narrator") or "")
+          and bool(auto_done.get("opening")),
+          (auto_done.get("messages"), auto_done.get("opening")))
+
+    # 9c. 我的身份库：
+    _pp = client.post("/api/personas", json={
+        "name": "林晚", "role": "夜班护士", "state": "好感度：40/100",
+        "voice": "female_1", "style": "温柔",
+    }).get_json().get("personas") or []
+    check("身份能存进库", any(p.get("name") == "林晚" for p in _pp), _pp)
+    _pp2 = client.post("/api/personas", json={
+        "name": "林晚", "role": "夜班护士（改）", "state": "", "voice": "", "style": "",
+    }).get_json().get("personas") or []
+    _same = [p for p in _pp2 if p.get("name") == "林晚"]
+    check("同名身份是覆盖不是重复",
+          len(_same) == 1 and _same[0].get("role") == "夜班护士（改）", _same)
+    _conf_people = [p.get("name") for p in
+                    (client.get("/api/config").get_json().get("personas") or [])]
+    check("配置接口带身份库", "林晚" in _conf_people, _conf_people)
+    _empty_p = client.post("/api/personas", json={"name": "  "})
+    check("名字空的身份存不进去", _empty_p.status_code == 400, _empty_p.status_code)
+    _del_p = client.delete("/api/personas/" + urllib.parse.quote("林晚")).get_json()
+    check("身份能删掉",
+          not any(p.get("name") == "林晚" for p in (_del_p.get("personas") or [])), _del_p)
 
     # 10. 状态面板：剥离、解析、注入
     status_text = ('【旁白】雨还在下。\n【甲】他收起伞。\n'
@@ -526,6 +579,12 @@ def main():
     anchor_sess = rp_storage.new_session("锚定测试")
     anchor_sess["characters"] = [{"name": "甲", "role": "守灯人，话少，不主动开口",
                                   "state": "", "history": []}]
+    anchor_sess["messages"] = [
+        {"role": "user", "content": "我推门进去。"},
+        {"role": "assistant", "narrator": "【旁白】灯闪了一下。", "content": "【甲】谁？"},
+        {"role": "user", "content": "我找个地方躲雨。"},
+        {"role": "assistant", "narrator": "【旁白】雨更大了。", "content": "【甲】进来吧。"},
+    ]
     # 间隔由档位决定，这里按当前档位的间隔来验
     every = rp_config.tier_limits()["anchor_every"]
     anchor_sess["turn"] = every
@@ -536,8 +595,12 @@ def main():
     check("没到的轮次不插锚定",
           not any("人设锚定" in m["content"] for m in rp_prompts.build_messages(anchor_sess)))
     anchored_msgs = rp_prompts.build_messages({**anchor_sess, "turn": every})
-    check("锚定贴在最近几轮之前",
-          [i for i, m in enumerate(anchored_msgs) if "人设锚定" in m["content"]][0] > 0)
+    _ai_idx = [i for i, m in enumerate(anchored_msgs) if "人设锚定" in m["content"]][0]
+    _last_user = max(i for i, m in enumerate(anchored_msgs) if m.get("role") == "user")
+    # 以前是在 history 拼完之前算位置，len-3 是负数，一直插在 system 后面。
+    # 现在要真的挨着最后一条用户消息（插在它前面）。
+    check("锚定块挨着最后一条用户消息", _ai_idx > 1 and _ai_idx == _last_user - 1,
+          "%d / %d" % (_ai_idx, _last_user))
 
     # 20. 上下文检查器：能看见这一轮发了什么
     dbg_sess = rp_storage.new_session("检查器测试")
@@ -859,7 +922,8 @@ def main():
     msgs = rp_prompts.build_messages(_fat_sess(), "甲")
     hist = [m for m in msgs if m["role"] != "system"]
     check("初级只带最近 16 条历史", len(hist) == 16, str(len(hist)))
-    check("历史不从 assistant 开头", msgs[-16]["role"] == "user", msgs[-16]["role"])
+    # 锚定块是 system，不占 history 名额；只看非 system 的那部分
+    check("历史不从 assistant 开头", hist[0]["role"] == "user", hist[0]["role"])
     _cut = rp_prompts.clip("守灯人，话少。" * 30, 200)
     check("初级每条人设截到 200 字左右", _cut.__len__() <= 240, str(len(_cut)))
     check("截断断在句号上", _cut.startswith("守灯人") and _cut.rstrip("…")[-1] in "。！？", _cut[-26:])
@@ -910,6 +974,22 @@ def main():
     _main = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
     check("折叠状态存 localStorage", "lt.prefs" in _main and "PREFS_KEY" in _main)
     check("展开备份节会去取列表", "refreshBackups" in _main)
+    _sessjs_persona = (pathlib.Path(__file__).parent / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
+    _setjs_persona = (pathlib.Path(__file__).parent / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+    _uijs_think = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _css_think = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    check("新对话弹窗有自动开场白选项",
+          'id="pick-auto-opening"' in _html and "auto_opening" in _sessjs_persona)
+    check("新对话可挑身份库里的身份",
+          'id="pick-persona"' in _html and "opts.persona" in _sessjs_persona)
+    check("设定面板能存 / 用 / 删身份",
+          'id="f-user-persona"' in _html and 'id="btn-persona-save"' in _html
+          and "/api/personas" in _setjs_persona)
+    check("再开一局也能选自动开场",
+          'id="new-run-auto-opening"' in _html and "streamOpening" in _setjs_persona)
+    check("消息里能折叠查看思考过程",
+          "reasoningNode" in _uijs_think and "思考过程" in _uijs_think
+          and ".reasoning" in _css_think)
 
     # 34. 规则文案也按档位分：初级短且硬，高级才谈写法
     def _rule_body(level):
@@ -3598,6 +3678,32 @@ def main():
             pass
         check('重试不把两次尝试拼起来', ''.join(_sink107) == '完整答案',
               repr(''.join(_sink107)))
+
+        # 思考过程随 final 交出来，_stream_model 用 reasoning_sink 收好
+        class _RespRea107(_Resp107):
+            def iter_lines(self, decode_unicode=True):
+                yield 'data: ' + json.dumps(
+                    {'choices': [{'delta': {'reasoning_content': '先想一下'}}]})
+                for p in self.pieces:
+                    yield 'data: ' + json.dumps(
+                        {'choices': [{'delta': {'content': p}}]})
+                yield 'data: [DONE]'
+
+        _llm107.model_call = lambda *a, **k: _RespRea107(['完整', '答案'])
+        _rsink107 = []
+        for _chunk107 in _api107._stream_model(
+                [{'role': 'user', 'content': 'x'}], 'AI', 0.8, 1, False, 4,
+                sid=None, reasoning_sink=_rsink107):
+            pass
+        check('思考过程随流式结果交回调用方',
+              _rsink107 == ['先想一下'], _rsink107)
+        _seen_reason107 = []
+        for _ev107 in _llm107.completion_events(
+                [{'role': 'user', 'content': 'x'}], 0.8, 1):
+            if _ev107['type'] == 'final':
+                _seen_reason107.append(_ev107.get('reasoning'))
+        check('final 事件带出思考过程',
+              _seen_reason107 == ['先想一下'], _seen_reason107)
     finally:
         _api107.completion_events = _orig_ce107
         _llm107.model_call = _orig_call107

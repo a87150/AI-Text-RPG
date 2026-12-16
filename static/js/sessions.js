@@ -1,9 +1,9 @@
 /** 侧栏故事列表与故事级操作（打开 / 删除 / 清空 / 压缩 / 同步）。 */
-import { api } from './api.js';
+import { api, streamSSE, StreamEventError } from './api.js';
 import { state } from './state.js';
 import {
   $, toast, renderMessages, syncAll, focusComposer, syncHeader, closeNav, loadDraft,
-  stopSpeaking, stopBusyWatch,
+  stopSpeaking, stopBusyWatch, renderStreaming, setAiStatus, scrollToBottom,
 } from './ui.js';
 // 循环引用（settings 也用 sessions 的函数）：函数声明会被提升，运行期调用没问题
 import { openSettings } from './settings.js';
@@ -150,13 +150,49 @@ function runsOf(storyId) {
 
 const PICK_PER_PAGE = 10;
 
+/** 新对话弹窗里的「我扮演」下拉：列出身份库，默认沿用故事设定。 */
+function fillPickPersona() {
+  const sel = $('#pick-persona');
+  if (!sel) return;
+  const list = (state.conf && state.conf.personas) || [];
+  sel.innerHTML = '';
+  const fallback = document.createElement('option');
+  fallback.value = '';
+  fallback.textContent = list.length ? '沿用设定' : '还没有存过身份';
+  sel.appendChild(fallback);
+  for (const p of list) {
+    const o = document.createElement('option');
+    o.value = p.name;
+    o.textContent = p.name;
+    sel.appendChild(o);
+  }
+  sel.value = '';
+  sel.disabled = !list.length;
+}
+
+function personaNamed(name) {
+  if (!name) return null;
+  return ((state.conf && state.conf.personas) || []).find((p) => p.name === name) || null;
+}
+
 /** 对话视图的「＋」：先挑一份故事当模板，再开一局。 */
 export async function openPickStory() {
   if (state.busy) { toast('正在生成回复，稍后再开新对话', 'error'); return; }
   await loadStories();
   state.pickPage = 0;
   renderPickList();
-  $('#pick-blank').onclick = () => startRun('');
+  fillPickPersona();
+  const auto = $('#pick-auto-opening');
+  if (auto) auto.checked = false;
+  $('#pick-blank').onclick = () => {
+    if (auto && auto.checked) {
+      toast('空白故事没有上下文，自动开场白要等设定写好后再用', 'error');
+    }
+    startRun('', {
+      autoOpening: false,
+      personaName: ($('#pick-persona') && $('#pick-persona').value) || '',
+    });
+  };
   $('#pick-story-modal').classList.remove('hidden');
 }
 
@@ -214,7 +250,10 @@ function renderPickList() {
     go.className = 'pi-go';
     go.textContent = '›';
     item.append(shot, body, go);
-    item.onclick = () => startRun(story.id);
+    item.onclick = () => startRun(story.id, {
+      autoOpening: !!($('#pick-auto-opening') && $('#pick-auto-opening').checked),
+      personaName: ($('#pick-persona') && $('#pick-persona').value) || '',
+    });
     box.appendChild(item);
   }
 
@@ -229,9 +268,75 @@ export function closePickStory() {
   if (el) el.classList.add('hidden');
 }
 
-async function startRun(storyId) {
+/** 新开一局时选了口「让 AI 写开场白」：把空会话的开场流式写进对话视图。 */
+export async function streamOpening(sid) {
+  const s = state.session;
+  if (!s || s.id !== sid) return;
+  const box = $('#messages');
+  if (!box) return;
+  const empty = box.querySelector('.empty');
+  if (empty) empty.remove();
+  const turnBox = document.createElement('div');
+  turnBox.className = 'turn';
+  box.appendChild(turnBox);
+  const plain = (s.mode || (state.conf && state.conf.mode)) === 'normal';
+  const aiLabel = s.ai_name || 'AI';
+  let speaker = '';
+  let acc = '';
+  let current = renderStreaming(turnBox, '', aiLabel, 0, plain);
+  const startedAt = Date.now();
+  const paint = () => {
+    current = renderStreaming(turnBox, acc, speaker || aiLabel,
+      Math.floor((Date.now() - startedAt) / 1000), plain) || current;
+  };
+  tellOpeningBusy(true);
+  scrollToBottom(true);
+  setAiStatus('正在生成开场白…', 'warn');
+  const ticker = setInterval(paint, 500);
   try {
-    const created = await newRun(storyId || '');
+    await streamSSE('/api/sessions/' + sid + '/opening', {}, (ev) => {
+      if (ev.type === 'speaker') {
+        speaker = ev.name || '';
+        paint();
+      } else if (ev.type === 'delta') {
+        acc += ev.content || '';
+        paint();
+        scrollToBottom(true);
+      } else if (ev.type === 'retry') {
+        acc = '';
+        paint();
+        setAiStatus('第 ' + ev.attempt + '/' + ev.max + ' 次重试：' + (ev.reason || ''), 'warn');
+      } else if (ev.type === 'error') {
+        throw new StreamEventError(ev.message || '生成失败');
+      }
+    }, { idleTimeout: 240000 });
+    await refreshCurrentSession();
+    if (state.session && state.session.id === sid) renderMessages();
+  } catch (e) {
+    toast('生成开场白失败：' + e.message, 'error');
+    if (state.session && state.session.id === sid) renderMessages();
+  } finally {
+    clearInterval(ticker);
+    tellOpeningBusy(false);
+    if (state.session && state.session.id === sid) focusComposer({ force: true });
+  }
+}
+
+/** 开场白生成期间的忙碌锁与状态栏，和普通发送共用一套。 */
+function tellOpeningBusy(on) {
+  state.busy = on;
+  state.stopped = false;
+  if (!on) setAiStatus('', '');
+  syncAll();
+}
+
+async function startRun(storyId, opts = {}) {
+  try {
+    const autoOpening = !!opts.autoOpening && !!storyId;
+    const created = await newRun(storyId || '', undefined, {
+      autoOpening,
+      persona: personaNamed(opts.personaName),
+    });
     state.session = created;
     state.aiStatus = { text: '', kind: '' };
     closePickStory();
@@ -240,6 +345,10 @@ async function startRun(storyId) {
     syncAll();
     await loadSessions();
     await loadStories();
+    if (autoOpening) {
+      await streamOpening(created.id);
+      await loadSessions();
+    }
     setTimeout(() => focusComposer({ force: true }), 0);
   } catch (e) {
     toast('开新对话失败：' + e.message, 'error');
@@ -492,10 +601,21 @@ export async function createSession() {
   return api('/api/sessions', { method: 'POST', body: {} });
 }
 
-/** 用同一个故事的设定再开一局：设定照抄，对话从零开始。 */
-export async function newRun(storyId, mode) {
+/** 用同一个故事的设定再开一局：设定照抄，对话从零开始。
+ * opts.autoOpening = 先不放设定里那句开场白，等 /opening 现写；
+ * opts.persona = 这次不改故事设定，直接用身份库里的这一组「我扮演」。 */
+export async function newRun(storyId, mode, opts = {}) {
   const body = { story_id: storyId };
   if (mode) body.mode = mode;
+  if (opts.autoOpening) body.auto_opening = true;
+  if (opts.persona) {
+    const p = opts.persona;
+    body.user_name = p.name || '';
+    body.user_role = p.role || '';
+    body.user_state = p.state || '';
+    body.user_voice = p.voice || '';
+    body.user_style = p.style || '';
+  }
   const created = await api('/api/sessions', { method: 'POST', body });
   remember(SESSION_KEY, created.id);   // 刷新后要回到这一局
   return created;
