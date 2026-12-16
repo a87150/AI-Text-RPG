@@ -22,7 +22,6 @@ from .characters import (
     _trim_book,
 )
 from . import backup
-from . import cards
 from . import metrics
 from .llm import reasoning_supported
 from . import speech
@@ -72,7 +71,7 @@ from .prompts import (
 from . import covers as cover_store
 from .stories import (
     apply_to, delete_story, list_stories, load_story, new_story, save_story,
-    update_from, fill_names,
+    update_from, fill_names, STORY_FIELDS,
     set_cover, undo_cover, cover_prompt_from,
     cover_list, pick_cover, forget_cover,
 )
@@ -204,10 +203,9 @@ def _reject_cross_site():
     # 而表单只能发 safelisted 的三种类型，发不出 application/json；
     # 真要发 JSON 就得过预检，而预检过不了。
     ctype = (request.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    # 封面和角色卡上传走 multipart。跨站表单也能发 multipart，所以要求一个
+    # 封面上传走 multipart。跨站表单也能发 multipart，所以要求一个
     # 自定义头：自定义头会触发预检，而预检过不了。
-    if ctype == "multipart/form-data" and (request.headers.get("X-Cover-Upload")
-                                            or request.headers.get("X-Card-Upload")):
+    if ctype == "multipart/form-data" and request.headers.get("X-Cover-Upload"):
         ctype = "application/json"
     if ctype != "application/json":
         return jsonify({"error": "拒绝非 JSON 写请求"}), 403
@@ -643,25 +641,55 @@ def api_get_story(story_sid):
         return jsonify({"error": "故事不存在"}), 404
     return jsonify(story)
 
-@app.post("/api/stories/import-card")
-def api_import_card():
-    """导入 SillyTavern 角色卡（PNG / JSON），建成一份故事设定。"""
-    file = request.files.get("file")
-    if file is None:
-        return jsonify({"error": "没收到角色卡文件"}), 400
-    raw = file.read()
-    if not raw:
-        return jsonify({"error": "角色卡文件是空的"}), 400
-    try:
-        card = cards.parse_card(raw, file.filename or "")
-        draft = cards.card_to_story(card)
-    except cards.CardError as exc:
-        return jsonify({"error": str(exc)}), 400
-    draft["lore"] = _clean_lore(draft.get("lore"), keep_turn=False)
-    story = new_story(draft.get("title") or DEFAULT_TITLE)
+STORY_EXPORT_KIND = "daimian-story"
+
+def _safe_download_name(title, default="story"):
+    """导出文件名：去掉 Windows 上不允许的字符，空了就用默认名。"""
+    name = "".join(ch for ch in str(title or "")
+                   if ch.strip() and ch not in '\\/:*?"<>|')
+    return name.strip()[:80] or default
+
+def _json_attachment(payload, filename):
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    resp = app.response_class(text, mimetype="application/json")
+    resp.headers["Content-Disposition"] = (
+        "attachment; filename*=UTF-8''%s" % url_quote(filename))
+    return resp
+
+@app.post("/api/stories/import")
+def api_import_story():
+    """把导出的故事 JSON 装成一份新故事，不动现有故事。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("kind") != STORY_EXPORT_KIND:
+        return jsonify({"error": "这不是导出的故事文件"}), 400
+    if data.get("version") not in (None, 1):
+        return jsonify({"error": "故事文件版本不支持"}), 400
+    if "characters" in data and not isinstance(data.get("characters"), list):
+        return jsonify({"error": "故事文件里的角色表格式不对"}), 400
+    if "lore" in data and not isinstance(data.get("lore"), list):
+        return jsonify({"error": "故事文件里的世界书格式不对"}), 400
+    draft = {key: data[key] for key in STORY_FIELDS
+             if isinstance(data.get(key), str)}
+    draft["characters"] = [c for c in (data.get("characters") or [])
+                           if isinstance(c, dict)]
+    draft["lore"] = _clean_lore(data.get("lore"), keep_turn=False)
+    story = new_story("导入的故事")
     update_from(story, draft)
     save_story(story)
     return jsonify(story), 201
+
+@app.get("/api/stories/<story_sid>/export.json")
+def api_export_story(story_sid):
+    story = load_story(story_sid)
+    if not story:
+        return jsonify({"error": "故事不存在"}), 404
+    payload = {"kind": STORY_EXPORT_KIND, "version": 1}
+    for key in STORY_FIELDS:
+        payload[key] = story.get(key) or ""
+    payload["characters"] = story.get("characters") or []
+    payload["lore"] = story.get("lore") or []
+    name = _safe_download_name(story.get("title"), "story") + ".json"
+    return _json_attachment(payload, name)
 
 @app.post("/api/stories")
 def api_create_story():
@@ -772,8 +800,7 @@ def api_export_markdown(sid):
     if not sess:
         return jsonify({"error": "会话不存在"}), 404
     text = session_to_markdown(sess)
-    name = "".join(ch for ch in (sess.get("title") or "story")
-                   if ch.strip() and ch not in '\\/:*?"<>|') or "story"
+    name = _safe_download_name(sess.get("title"), "story")
     # mimetype 只给类型：charset 由 Flask 自己补，写在这里会变成两个
     resp = app.response_class(text, mimetype="text/markdown")
     resp.headers["Content-Disposition"] = "attachment; filename*=UTF-8''%s.md" % url_quote(name)

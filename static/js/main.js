@@ -11,7 +11,7 @@ import {
   loadSessions, createSession, clearSession, compressSession, switchSideView,
   createStory, loadStories, openPickStory, closePickStory, selectStory,
   renderSessionList, renderStoryList, savedView, savedStory, savedSession,
-  openSession, importCardStory,
+  openSession,
 } from './sessions.js';
 import { refreshBackups, runBackup, saveBackupConf } from './backup.js';
 import { sendFromInput, bindRetryEvents } from './chat.js';
@@ -878,17 +878,6 @@ function bindBackdropClose(modalId, close) {
   });
 }
 
-function openIo() {
-  const el = $('#io-modal');
-  if (!el) return;
-  el.classList.remove('hidden');
-}
-
-function closeIo() {
-  const el = $('#io-modal');
-  if (el) el.classList.add('hidden');
-}
-
 function openPrefs() {
   // 哪一步抛错，弹窗都不会出现，用户只看得到“点了没反应”。
   // 把它变成可见的提示，比只在控制台里烂掉强。
@@ -1038,22 +1027,61 @@ async function importSessionFile(e) {
   }
 }
 
-/** 导入角色卡：文件交给后端解析成故事，成功后直接打开那份设定。 */
-async function importCardFile(e) {
+/** 导入故事：读 JSON 交给后端建一份新故事，然后打开它。 */
+async function importStoryFile(e) {
   const input = e.target;
   const file = input.files && input.files[0];
   input.value = '';                     // 同一个文件能再选一次
   if (!file) return;
-  const btn = $('#btn-import-card');
+  if (file.size >= 2 * 1024 * 1024) {
+    toast('故事文件太大（上限 2 MB）', 'error');
+    return;
+  }
+  const btn = $('#btn-import-story');
   if (btn) btn.disabled = true;
   try {
-    const story = await importCardStory(file);
-    toast('已导入角色卡：' + (story.title || '未命名故事'), 'ok');
+    const raw = await file.text();
+    let data;
+    try { data = JSON.parse(raw); } catch (err) {
+      toast('这不是一份 JSON 文件', 'error');
+      return;
+    }
+    const story = await api('/api/stories/import', { method: 'POST', body: data });
+    await loadStories();
+    await selectStory(story.id);
+    toast('已导入故事：' + (story.title || '未命名故事'), 'ok');
   } catch (err) {
     toast('导入失败：' + err.message, 'error');
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+/** 导出文件名：去掉文件系统不接受的字符。 */
+function exportFileName(title, fallback) {
+  return (title || fallback).replace(/[\\/:*?"<>|]/g, '').trim() || fallback;
+}
+
+/** 顶栏导出：故事页导故事 JSON，对话页导 Markdown。 */
+function exportCurrent() {
+  if (state.sideView === 'stories') {
+    if (!state.selectedStory) { toast('先选一份故事', 'error'); return; }
+    const picked = (state.stories || []).find((s) => s.id === state.selectedStory);
+    const name = exportFileName(picked && picked.title, 'story');
+    const a = document.createElement('a');
+    a.href = '/api/stories/' + state.selectedStory + '/export.json';
+    a.download = name + '.json';
+    a.click();
+    toast('已导出 ' + name + '.json', 'ok');
+    return;
+  }
+  if (!state.session) { toast('先选一局对话', 'error'); return; }
+  const name = exportFileName(state.session.title, 'story');
+  const a = document.createElement('a');
+  a.href = '/api/sessions/' + state.session.id + '/export.md';
+  a.download = name + '.md';
+  a.click();
+  toast('已导出 ' + name + '.md', 'ok');
 }
 
 function openContext() {
@@ -1088,30 +1116,15 @@ function bindUI() {
   });
   $('#btn-new-story').onclick = newStory;
   $('#btn-new-session').onclick = () => openPickStory();
-  $('#btn-import-card').onclick = () => $('#import-card-file').click();
-  $('#import-card-file').onchange = importCardFile;
-  // 导入导出改成居中弹窗：下拉菜单挡不住误点，也放不下说明
-  $('#btn-io').onclick = openIo;
-  $('#io-close').onclick = closeIo;
-  $('#io-modal').addEventListener('click', (e) => {
-    if (e.target.id === 'io-modal') closeIo();
-  });
+  $('#btn-import-story').onclick = () => $('#import-story-file').click();
+  $('#import-story-file').onchange = importStoryFile;
   $('#btn-import-session').onclick = () => $('#import-file').click();
-  $('#import-file').onchange = (e) => { closeIo(); importSessionFile(e); };
+  $('#import-file').onchange = importSessionFile;
   $('#btn-send').onclick = sendFromInput;
   const _setBtn = $('#btn-settings');
   if (_setBtn) _setBtn.onclick = () => openSettings();
   $('#btn-clear').onclick = clearSession;
-  $('#btn-export').onclick = () => {
-    closeIo();
-    if (!state.session) return;
-    const name = (state.session.title || 'story').replace(/[\\/:*?"<>|]/g, '');
-    const a = document.createElement('a');
-    a.href = '/api/sessions/' + state.session.id + '/export.md';
-    a.download = name + '.md';
-    a.click();
-    toast('已导出 ' + name + '.md', 'ok');
-  };
+  $('#btn-export').onclick = exportCurrent;
   $('#btn-compress').onclick = () => compressSession($('#btn-compress'));
   $('#btn-theme').onclick = () => { toggleTheme(); syncThemeSeg(); };
   $('#btn-context').onclick = openContext;

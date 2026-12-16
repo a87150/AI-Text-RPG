@@ -115,6 +115,10 @@ POST /api/sessions/<sid>/branch {"index": n}
 
 结构和会话基本一致，只是没有 messages、status、facts、summary。它在「开新局」时被复制成新会话的初始设定。
 
+导出的故事文件在外层带 `"kind": "daimian-story"` 和 `"version": 1`，里面是故事字段的字符串、
+`characters` 和 `lore`；id、封面、时间戳不带。导入只认这个 kind，新建 id，字段按白名单读取，
+世界书按保存时的规则清洗（order / depth 保留）。封面需要另行设置。
+
 封面三个字段：
 
     "cover": "20261112144152-0aac75.jpg",
@@ -191,7 +195,8 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
     POST   /api/sessions/<sid>/character-pick   角色满时换人，落定 pending_character
     GET    /api/stories                   故事列表
     POST   /api/stories                   新建故事
-    POST   /api/stories/import-card       导入 SillyTavern 角色卡（multipart，必须带 X-Card-Upload 头）
+    POST   /api/stories/import            导入导出的故事 JSON（新建一份）
+    GET    /api/stories/<id>/export.json  导出故事：设定 / 角色 / 世界书
     GET    /api/stories/<id>              读故事
     PUT    /api/stories/<id>              改故事
     DELETE /api/stories/<id>              删故事

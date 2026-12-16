@@ -733,12 +733,23 @@ export function syncHeader() {
   // 故事视图里没有"当前对话"，这些操作只对对话有意义
   const storyView = state.sideView === 'stories';
   const on = !!state.session && !storyView;
-  for (const id of ['btn-compress', 'btn-clear', 'btn-context', 'btn-export']) {
+  for (const id of ['btn-compress', 'btn-clear', 'btn-context']) {
     const el = $('#' + id);
     if (!el) continue;
     el.disabled = !on || state.busy;
     // 没选对话时按钮留着一个灰壳只会显得脏，直接收起来
     el.classList.toggle('hidden', !on);
+  }
+  // 导出是两种页面都有的按钮：故事导 JSON，对话导 Markdown
+  const exportBtn = $('#btn-export');
+  if (exportBtn) {
+    const hasTarget = storyView ? !!state.selectedStory : !!state.session;
+    exportBtn.disabled = state.busy || !hasTarget;
+    exportBtn.title = storyView
+      ? '导出当前故事（JSON，可再导入）'
+      : '导出当前对话（Markdown）';
+    const label = $('#btn-export-label');
+    if (label) label.textContent = storyView ? '导出故事' : '导出 Markdown';
   }
   // 设定按钮只属于对话：故事页的设定就在右侧常驻，不需要入口
   const settingsBtn = $('#btn-settings');

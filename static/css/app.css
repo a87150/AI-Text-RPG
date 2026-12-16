@@ -1211,10 +1211,6 @@ body.story-view #btn-search { display: none; }
 .conflict-tip button.ghost { color: var(--text-dim); }
 .conflict-tip button:hover { border-color: var(--accent); }
 
-/* 导入 / 导出：顶栏按钮多，合成一个入口 */
-/* 故事视图里没有会话，导入导出无意义 */
-body.story-view #btn-io { display: none; }
-
 /* 全文搜索 */
 #search-modal .modal-box.search-box { width: min(820px, 94vw); max-width: none; }
 #search-modal .search-bar { display: flex; align-items: center; gap: 12px; }
@@ -1281,25 +1277,6 @@ body.story-view #btn-io { display: none; }
   white-space: nowrap;
 }
 .topbar .actions .model-row.top button { gap: 0; }
-
-/* 导入导出弹窗 */
-.io-modal-box { width: min(480px, 100%); }
-.io-list { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 6px; }
-.io-item {
-  display: flex; align-items: center; gap: 12px; text-align: left;
-  padding: 14px 16px; border-radius: 12px; cursor: pointer;
-  border: 1px solid var(--border-strong); background: var(--bg-elev); color: var(--text);
-  transition: background .15s, border-color .15s, transform .15s;
-}
-.io-item:hover:not(:disabled) {
-  background: var(--bg-hover); border-color: var(--accent);
-  transform: translateY(-1px);
-}
-.io-item:disabled { opacity: .5; cursor: default; }
-.io-ico { font-size: calc(var(--fs-l) * 1.33); line-height: 1; flex: none; width: 26px; text-align: center; }
-.io-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.io-txt b { font-size: var(--fs-l); font-weight: 600; }
-.io-txt em { font-style: normal; font-size: var(--fs-s); color: var(--text-mute); line-height: 1.5; }
 
 @media (max-width: 720px) {
   .topbar .actions > button { gap: 4px; font-size: var(--fs-s); padding: 6px 8px; }

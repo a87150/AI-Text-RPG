@@ -35,24 +35,8 @@ import rp.storage as rp_storage  # noqa: E402
 import rp.stories as rp_stories
 import rp.covers as rp_covers  # noqa: E402
 import rp.snapshots as rp_snapshots  # noqa: E402
-import rp.cards as rp_cards  # noqa: E402
 
 FAILED = []
-
-def _png_card(card, keyword="chara"):
-    """造一张最小 PNG 角色卡：一个 tEXt 文本块 + IEND，用来测 PNG 解析。"""
-    import base64
-    import struct
-    import zlib
-    text = base64.b64encode(json.dumps(card, ensure_ascii=False).encode("utf-8"))
-    payload = keyword.encode("ascii") + b"\0" + text
-
-    def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data
-                + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"tEXt", payload)
-            + chunk(b"IEND", b""))
 
 def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ((" :: " + str(detail)) if detail and not ok else ""))
@@ -595,91 +579,65 @@ def main():
           _saved_lore.get("order") == 5 and _saved_lore.get("depth") == 20,
           str(_saved_lore))
 
-    # 12c. 角色卡导入：V1 / V2 解析、PNG chara 块、路由与坏文件
-    _card_v2 = {
-        "spec": "chara_card_v2",
-        "spec_version": "2.0",
-        "data": {
-            "name": "艾莉",
-            "description": "守夜人，住在钟楼下面。",
-            "personality": "寡言",
-            "scenario": "雨夜旧城，钟楼会在午夜敲响。",
-            "first_mes": "【艾莉】雨还没停。",
-            "system_prompt": "保持冷硬、克制的文风。",
-            "post_history_instructions": "别替用户做决定。",
-            "alternate_greetings": ["另一句开场，不该被导入。"],
-            "character_book": {"entries": [
-                {"keys": ["钟楼", "旧钟"],
-                 "content": "钟楼会在午夜响，没人知道是谁敲的。",
-                 "enabled": True, "insertion_order": 7},
-                {"keys": [], "content": "世上没有神。", "enabled": True},
-                {"keys": ["遗物"], "content": "已经删掉的设定。", "enabled": False},
-            ]},
-        },
-    }
-    _card = rp_cards.parse_card(
-        json.dumps(_card_v2, ensure_ascii=False).encode("utf-8"), "night.json")
-    _draft = rp_cards.card_to_story(_card)
-    _role = _draft["characters"][0]["role"]
-    check("角色卡 V2 解出名称与版本",
-          _card["name"] == "艾莉" and _card["format"] == "v2",
-          str((_card.get("name"), _card.get("format"))))
-    check("角色卡映射到人设 / 世界 / 开场 / 世界书",
-          _draft["title"] == "艾莉"
-          and _draft["characters"][0]["name"] == "艾莉"
-          and "守夜人" in _role and "性格：寡言" in _role
-          and "雨夜旧城" in _draft["world"]
-          and "【角色卡系统说明】" in _draft["world"]
-          and "【回复前提醒】" in _draft["world"]
-          and "【常驻设定】" in _draft["world"]
-          and _draft["opening"].startswith("【艾莉】")
-          and _draft["lore"][0]["keys"] == "钟楼,旧钟"
-          and _draft["lore"][0]["order"] == 7,
-          str(_draft)[:200])
-    _v1 = rp_cards.parse_card(
-        json.dumps({"name": "旧卡", "description": "旧时代角色", "first_mes": "你好"}).encode("utf-8"),
-        "old.json")
-    check("角色卡兼容 V1 平铺 JSON",
-          _v1["name"] == "旧卡" and _v1["format"] == "v1", str(_v1.get("format")))
+    # 12c. 故事导入导出：导出的 JSON 能再导入，坏文件不建故事
+    _exp_story = rp_stories.new_story("导出测试故事")
+    rp_stories.update_from(_exp_story, {
+        "title": "导出测试故事",
+        "user_name": "我",
+        "user_role": "夜班护士，手上有一道旧疤。",
+        "world": "旧城，常年下雨。",
+        "rules": "别写太长。",
+        "opening": "门开了。",
+        "user_fields": "当前好感度",
+        "user_state": "当前好感度：30/100",
+        "characters": [{"name": "甲", "role": "守夜人", "state": "站着",
+                        "voice": "低沉", "style": "克制", "history": ["伤了一条腿"]}],
+        "lore": [{"keys": "钟楼", "content": "午夜会响。", "order": 7, "depth": 2}],
+    })
+    rp_stories.save_story(_exp_story)
+    _story_exp = client.get("/api/stories/" + _exp_story["id"] + "/export.json")
+    _story_payload = _story_exp.get_json() or {}
+    check("故事能导出成可再导入的 JSON",
+          _story_exp.status_code == 200
+          and _story_payload.get("kind") == "daimian-story"
+          and _story_payload.get("title") == "导出测试故事"
+          and _story_payload.get("user_role") == "夜班护士，手上有一道旧疤。"
+          and _story_payload.get("world") == "旧城，常年下雨。"
+          and (_story_payload.get("characters") or [{}])[0].get("name") == "甲"
+          and (_story_payload.get("lore") or [{}])[0].get("order") == 7
+          and "cover" not in _story_payload,
+          str(_story_exp.status_code) + " " + str(_story_payload)[:200])
+    check("故事导出带下载文件名",
+          "attachment" in (_story_exp.headers.get("Content-Disposition") or "")
+          and _story_exp.headers.get("Content-Disposition", "").endswith(".json"),
+          _story_exp.headers.get("Content-Disposition"))
 
-    _png = _png_card(_card_v2)
-    _png_card_data = rp_cards.parse_card(_png, "night.png")
-    check("角色卡能从 PNG 的 chara 块解出",
-          _png_card_data["name"] == "艾莉" and _png_card_data["format"] == "v2",
-          str(_png_card_data.get("name")))
-
-    import io
-    _imp = client.post(
-        "/api/stories/import-card",
-        data={"file": (io.BytesIO(_png), "night.png")},
-        content_type="multipart/form-data",
-        headers={"X-Card-Upload": "1"})
-    _imp_body = _imp.get_json() or {}
-    check("角色卡导入路由建出一份故事",
-          _imp.status_code == 201 and _imp_body.get("title") == "艾莉"
-          and (_imp_body.get("characters") or [{}])[0].get("name") == "艾莉"
-          and (_imp_body.get("lore") or [{}])[0].get("keys") == "钟楼,旧钟",
-          str(_imp.status_code) + " " + str(_imp_body)[:200])
-    check("导入的故事出现在故事列表",
-          any(s.get("id") == _imp_body.get("id")
+    _story_imp = client.post("/api/stories/import", json=_story_payload)
+    _story_imp_body = _story_imp.get_json() or {}
+    check("故事导入新建一份并保留设定 / 角色 / 世界书",
+          _story_imp.status_code == 201
+          and _story_imp_body.get("id") != _exp_story["id"]
+          and _story_imp_body.get("title") == "导出测试故事"
+          and _story_imp_body.get("user_state") == "当前好感度：30/100"
+          and (_story_imp_body.get("characters") or [{}])[0].get("name") == "甲"
+          and (_story_imp_body.get("characters") or [{}])[0].get("voice") == "低沉"
+          and (_story_imp_body.get("lore") or [{}])[0].get("depth") == 2,
+          str(_story_imp.status_code) + " " + str(_story_imp_body)[:200])
+    check("导入的故事出现在列表里",
+          any(s.get("id") == _story_imp_body.get("id")
               for s in client.get("/api/stories").get_json()),
-          str(_imp_body.get("id")))
+          str(_story_imp_body.get("id")))
 
-    _bad_card = client.post(
-        "/api/stories/import-card",
-        data={"file": (io.BytesIO(b"{not json"), "bad.json")},
-        content_type="multipart/form-data",
-        headers={"X-Card-Upload": "1"})
-    check("坏角色卡返回 400 和可读错误",
-          _bad_card.status_code == 400
-          and "JSON" in ((_bad_card.get_json() or {}).get("error") or ""),
-          str(_bad_card.status_code) + " " + str(_bad_card.get_json())[:120])
-    _no_head = client.post(
-        "/api/stories/import-card",
-        data={"file": (io.BytesIO(_png), "night.png")},
-        content_type="multipart/form-data")
-    check("角色卡上传没有自定义头时被拒", _no_head.status_code == 403,
-          str(_no_head.status_code))
+    _story_bad = client.post("/api/stories/import", json={"hello": "world"})
+    check("不是故事文件时返回 400",
+          _story_bad.status_code == 400
+          and "故事文件" in ((_story_bad.get_json() or {}).get("error") or ""),
+          str(_story_bad.status_code) + " " + str(_story_bad.get_json())[:120])
+    _story_bad_type = client.post("/api/stories/import", json={
+        "kind": "daimian-story", "version": 1, "characters": "不是数组"})
+    check("故事文件字段类型不对时返回 400",
+          _story_bad_type.status_code == 400,
+          str(_story_bad_type.status_code))
 
     # 13. 设定扩写：一次一个字段，贴住用户原话、不丢其它角色
     solo = rp_prompts.build_field_prompt(
@@ -1224,10 +1182,12 @@ def main():
     check("世界书条目能改优先级和注入位置",
           "lore-order" in _setjs_persona and "lore-depth" in _setjs_persona
           and ".lore-meta" in _css_think)
-    check("故事侧栏能导入角色卡",
-          'id="btn-import-card"' in _html and 'id="import-card-file"' in _html
-          and "/api/stories/import-card" in _sessjs_persona
-          and "X-Card-Upload" in _sessjs_persona)
+    _main_io = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    check("故事侧栏能导入故事",
+          'id="btn-import-story"' in _html and 'id="import-story-file"' in _html
+          and "/api/stories/import" in _main_io
+          and "/api/stories/" in _main_io and "/export.json" in _main_io
+          and 'id="import-card-file"' not in _html)
     _msgops_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
     _chat_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     check("消息操作条有候选导航与再写候选",
@@ -2855,10 +2815,10 @@ def main():
     check("列表不再分模式显示不同字段",
           "s.ai_name" not in _sl.split("meta.textContent")[1].split(";")[0])
 
-    # 顶栏按钮图标 + 文字；导入导出走中间弹窗
+    # 顶栏按钮图标 + 文字；导入在侧栏，顶栏负责导出
     _tb = _html[_html.index('class="actions"'):_html.index('</header>')]
     for _bid in ("btn-search", "btn-context", "btn-settings", "btn-compress",
-                 "btn-clear", "btn-io", "btn-theme"):
+                 "btn-clear", "btn-export", "btn-theme"):
         _seg = _tb[_tb.index('id="%s"' % _bid):]
         _seg = _seg[:_seg.index("</button>")]
         check(_bid + " 带文字", "<i>" in _seg and len(_seg.split("</i>")[-1].strip()) > 0,
@@ -2932,10 +2892,14 @@ def main():
     check("切故事不再重复请求", "await openSettings({ storyId })" not in _sj)
 
     check("切视图时也算一次", "setBtn.classList.toggle('hidden', storyView)" in _sj)
-    check("导入导出是弹窗", 'id="io-modal"' in _html and 'id="io-menu"' not in _html)
-    check("弹窗里两个操作都在",
-          'id="btn-export"' in _html and 'id="btn-import-session"' in _html)
-    check("弹窗有关闭按钮", 'id="io-close"' in _html)
+    check("导入导出不再用弹窗",
+          'id="io-modal"' not in _html and 'id="btn-io"' not in _html)
+    check("导入按钮在故事与对话侧栏里",
+          'id="btn-import-story"' in _html and 'id="import-story-file"' in _html
+          and 'id="btn-import-session"' in _html and 'id="import-file"' in _html)
+    check("顶栏导出按钮在两种页面都在",
+          'id="btn-export"' in _html and "btn-export-label" in _html
+          and "exportCurrent" in _main_io)
 
     # 89. 用量与费用：能拿到真实 usage 就记真实的，拿不到就不猜
     _u = {}

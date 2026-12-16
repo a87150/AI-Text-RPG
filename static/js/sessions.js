@@ -144,28 +144,6 @@ export async function loadStories() {
   renderStoryList();
 }
 
-/** 导入 SillyTavern 角色卡（PNG / JSON）：文件交给后端解析，再直接打开新故事。 */
-export async function importCardStory(file) {
-  if (!file) throw new Error('没有选中角色卡文件');
-  if (file.size >= 2 * 1024 * 1024) {
-    throw new Error('角色卡文件太大（上限 2 MB）');
-  }
-  const fd = new FormData();
-  fd.append('file', file);
-  const res = await fetch('/api/stories/import-card', {
-    method: 'POST',
-    headers: { 'X-Card-Upload': '1' },
-    body: fd,
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* 下面按状态码报错 */ }
-  if (!res.ok) throw new Error((data && data.error) || ('导入失败（' + res.status + '）'));
-  switchSideView('stories');
-  await loadStories();
-  await selectStory(data.id);
-  return data;
-}
-
 function runsOf(storyId) {
   return (state.sessions || []).filter((s) => s.story_id === storyId);
 }
