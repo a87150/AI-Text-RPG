@@ -1293,13 +1293,15 @@ def main():
           "lore-order" in _setjs_persona and "lore-depth" in _setjs_persona
           and ".lore-meta" in _css_think)
     _main_io = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
-    check("故事侧栏能导入故事",
+    check("故事侧栏只有一个导入入口，能识别故事和角色卡",
           'id="btn-import-story"' in _html and 'id="import-story-file"' in _html
-          and "/api/stories/import" in _main_io
+          and 'id="btn-import-card"' not in _html and 'id="import-card-file"' not in _html
+          and 'accept=".json,.png,application/json,image/png"' in _html
+          and "daimian-story" in _main_io and "slice(0, 8)" in _main_io
+          and "importCardStory" in _main_io and "/api/stories/import" in _main_io
           and "/api/stories/" in _main_io and "/export.json" in _main_io)
-    check("故事侧栏能导入角色卡",
-          'id="btn-import-card"' in _html and 'id="import-card-file"' in _html
-          and "/api/stories/import-card" in _sessjs_persona
+    check("角色卡上传接口还在",
+          "/api/stories/import-card" in _sessjs_persona
           and "X-Card-Upload" in _sessjs_persona)
     _msgops_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
     _chat_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")

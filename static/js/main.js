@@ -1057,47 +1057,38 @@ async function importSessionFile(e) {
   }
 }
 
-/** 导入角色卡：文件交给后端解析成故事，成功后直接打开那份设定。 */
-async function importCardFile(e) {
-  const input = e.target;
-  const file = input.files && input.files[0];
-  input.value = '';                     // 同一个文件能再选一次
-  if (!file) return;
-  const btn = $('#btn-import-card');
-  if (btn) btn.disabled = true;
-  try {
-    const story = await importCardStory(file);
-    toast('已导入角色卡：' + (story.title || '未命名故事'), 'ok');
-  } catch (err) {
-    toast('导入失败：' + err.message, 'error');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-/** 导入故事：读 JSON 交给后端建一份新故事，然后打开它。 */
+/** 导入：按文件内容自动识别故事 JSON 或 SillyTavern 角色卡，然后打开。 */
 async function importStoryFile(e) {
   const input = e.target;
   const file = input.files && input.files[0];
   input.value = '';                     // 同一个文件能再选一次
   if (!file) return;
   if (file.size >= 2 * 1024 * 1024) {
-    toast('故事文件太大（上限 2 MB）', 'error');
+    toast('文件太大（上限 2 MB）', 'error');
     return;
   }
   const btn = $('#btn-import-story');
   if (btn) btn.disabled = true;
   try {
-    const raw = await file.text();
-    let data;
-    try { data = JSON.parse(raw); } catch (err) {
-      toast('这不是一份 JSON 文件', 'error');
-      return;
+    const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+    const isPng = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+      .every((b, i) => head[i] === b);
+    let story;
+    let kind = 'card';
+    if (!isPng) {
+      let data = null;
+      try { data = JSON.parse(await file.text()); } catch (err) { /* 坏 JSON 交给角色卡接口报原因 */ }
+      if (data && data.kind === 'daimian-story') {
+        kind = 'story';
+        story = await api('/api/stories/import', { method: 'POST', body: data });
+        switchSideView('stories');
+        await loadStories();
+        await selectStory(story.id);
+      }
     }
-    const story = await api('/api/stories/import', { method: 'POST', body: data });
-    await loadStories();
-    await selectStory(story.id);
-    toast('已导入故事：' + (story.title || '未命名故事'), 'ok');
+    if (kind === 'card') story = await importCardStory(file);
+    toast((kind === 'story' ? '已导入故事：' : '已导入角色卡：')
+      + (story.title || '未命名故事'), 'ok');
   } catch (err) {
     toast('导入失败：' + err.message, 'error');
   } finally {
@@ -1164,8 +1155,6 @@ function bindUI() {
   });
   $('#btn-new-story').onclick = newStory;
   $('#btn-new-session').onclick = () => openPickStory();
-  $('#btn-import-card').onclick = () => $('#import-card-file').click();
-  $('#import-card-file').onchange = importCardFile;
   $('#btn-import-story').onclick = () => $('#import-story-file').click();
   $('#import-story-file').onchange = importStoryFile;
   $('#btn-import-session').onclick = () => $('#import-file').click();

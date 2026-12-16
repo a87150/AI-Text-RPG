@@ -173,13 +173,13 @@
 
 ## 导入与导出
 
-**故事**：侧栏的「⇪ 导入故事」选一份故事 JSON，开一份新故事，不动现有故事；顶栏的「导出故事」把当前故事存成 JSON，带上标题、设定、角色表和世界书，封面不跟着走。导出的文件可以再导入，换新 id，不会覆盖原来那份。
+**故事**：侧栏只有一个「⇪ 导入」入口，收故事 JSON 或 SillyTavern 角色卡，按文件内容自动识别。是故事 JSON 就开一份新故事，不动现有故事；顶栏的「导出故事」把当前故事存成 JSON，带上标题、设定、角色表和世界书，封面不跟着走。导出的文件可以再导入，换新 id，不会覆盖原来那份。
 
 这里的「角色卡」是故事 JSON 里的 `characters` 数组，不是 SillyTavern 的 V2/V3 角色卡，也没有 PNG 导出；Story JSON 外层是自己格式的 `kind: daimian-story`。
 
 ### 导入 SillyTavern 角色卡（PNG / JSON）
 
-**故事**侧栏的「⇪ 导入角色卡」收 SillyTavern / TavernAI 的 PNG 或 JSON 卡（V1 / V2 / V3）。PNG 读 `chara` / `ccv3` 文本块，两个都有时用 `ccv3`；JSON 读 V1 的平铺对象，或者 V2 / V3 的 `{spec, data}`。PNG / JSON 按文件内容自动判断，不看扩展名。
+同一个「⇪ 导入」入口也收 SillyTavern / TavernAI 的 PNG 或 JSON 卡（V1 / V2 / V3）。UI 先按内容判断是不是 PNG，再看 JSON 的 `kind` 是不是 `daimian-story`：是就按故事导入，否则按角色卡导入。卡本身如果是 PNG，读 `chara` / `ccv3` 文本块，两个都有时用 `ccv3`；是 JSON 就读 V1 的平铺对象，或者 V2 / V3 的 `{spec, data}`，都不看扩展名。
 
 导入后直接建一份新故事：
 
