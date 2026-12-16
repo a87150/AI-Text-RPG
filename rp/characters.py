@@ -1138,7 +1138,8 @@ def add_lore(sess, entry, turn=None):
     if len(book) >= LORE_MAX:
         return False
     book.append({"keys": keys[:120], "content": body,
-                 "turn": int(turn if turn is not None else sess.get("turn") or 0)})
+                 "turn": int(turn if turn is not None else sess.get("turn") or 0),
+                 "order": 0, "depth": 0})
     return True
 
 def _fact_subject(text):

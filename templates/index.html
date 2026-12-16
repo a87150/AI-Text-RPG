@@ -42,6 +42,9 @@ window.addEventListener('unhandledrejection', function (e) {
     </div>
     <div class="side-block" id="story-block">
       <button class="side-btn" id="btn-new-story" type="button">＋ 新建故事</button>
+      <button class="side-btn ghost" id="btn-import-card" type="button"
+              title="导入 SillyTavern 角色卡（PNG / JSON）">⇪ 导入角色卡</button>
+      <input id="import-card-file" type="file" accept=".png,.json,application/json,image/png" hidden>
       <div class="session-list" id="story-list"></div>
       <div class="pager hidden" id="story-pager"></div>
     </div>

@@ -410,40 +410,110 @@ def build_system_prompt(sess, speaker=None, parts_out=None):
     return ("\n" + "\n").join(parts)
 
 
-LORE_MAX_ITEMS = 6
-LORE_MAX_CHARS = 400
 LORE_SCAN_MESSAGES = 6
+LORE_MAX_ENTRY_CHARS = 800
+LORE_MAX_HITS = 12
+LORE_BUDGET_RATIO = 0.15
+LORE_RECURSION_ROUNDS = 2
 
-def lore_hits(sess, recent_text=""):
-    """本轮命中的世界书条目（含命中的关键词，方便前端高亮）。"""
-    entries = sess.get("lore") or []
-    haystack = (recent_text or "").lower()
-    if not entries or not haystack:
-        return []
-    hits = []
-    for entry in entries:
+def _lore_budget():
+    """这一轮最多给世界书多少 token：按当前上下文上限的 15%，至少 400。
+
+    以前是固定 6 条 × 400 字：窗口小的时候比人设还重，窗口大的时候又太少。
+    按比例才跟这一局真正能装下的量相称。
+    """
+    return max(400, int(writing()["context_limit"] * LORE_BUDGET_RATIO))
+
+def _lore_entries(sess):
+    """把会话里的世界书条目整理成检索用的形状；坏数据丢掉。"""
+    out = []
+    for i, entry in enumerate(sess.get("lore") or []):
         if not isinstance(entry, dict):
             continue
-        keys = [k.strip().lower() for k in str(entry.get("keys") or "").replace("，", ",").split(",")]
+        keys = [k.strip().lower() for k in
+                str(entry.get("keys") or "").replace("，", ",").split(",")]
         keys = [k for k in keys if k]
         body = str(entry.get("content") or "").strip()
         if not keys or not body:
             continue
-        matched = [k for k in keys if k in haystack]
-        if matched:
-            hits.append({"keys": ",".join(matched), "content": body[:LORE_MAX_CHARS]})
-        if len(hits) >= LORE_MAX_ITEMS:
-            break
-    return hits
 
-def build_lore_block(sess, recent_text=""):
-    """只把最近对话里点到名的世界书条目塞进去，设定再多也不稀释人设。"""
-    hits = lore_hits(sess, recent_text)
+        def _num(name, lo, hi):
+            try:
+                n = int(entry.get(name, 0) or 0)
+            except (TypeError, ValueError):
+                n = 0
+            return max(lo, min(hi, n))
+
+        out.append({"index": i, "keys": keys, "content": body,
+                    "order": _num("order", -99, 99),
+                    "depth": _num("depth", 0, 20)})
+    return out
+
+def lore_hits(sess, recent_text=""):
+    """本轮命中的世界书条目（含命中的关键词，方便前端高亮）。
+
+    按 order 从高到低拿预算；命中的正文还当成下一轮检索文本，最多
+    递归 LORE_RECURSION_ROUNDS 轮，所以「酒馆」提到「钟楼」时会带出钟楼。
+    """
+    haystack = (recent_text or "").lower()
+    if not haystack:
+        return []
+    entries = _lore_entries(sess)
+    if not entries:
+        return []
+    found = {}
+
+    def scan(text):
+        low = (text or "").lower()
+        fresh = []
+        if not low:
+            return fresh
+        for entry in entries:
+            if entry["index"] in found:
+                continue
+            matched = [k for k in entry["keys"] if k in low]
+            if matched:
+                found[entry["index"]] = matched
+                fresh.append(entry)
+        return fresh
+
+    fresh = scan(haystack)
+    for _ in range(LORE_RECURSION_ROUNDS):
+        if not fresh:
+            break
+        fresh = scan("\n".join(e["content"] for e in fresh))
+    if not found:
+        return []
+    by_index = {e["index"]: e for e in entries}
+    ordered = sorted(found.items(),
+                     key=lambda kv: (-by_index[kv[0]]["order"], kv[0]))
+    budget = _lore_budget()
+    used = 0
+    out = []
+    for idx, matched in ordered:
+        if len(out) >= LORE_MAX_HITS:
+            break
+        entry = by_index[idx]
+        body = entry["content"][:LORE_MAX_ENTRY_CHARS]
+        cost = _tokens(body)
+        # 第一条命中哪怕超预算也留着：确实提到了，空着不如给一句
+        if out and used + cost > budget:
+            break
+        out.append({"keys": ",".join(matched), "content": body,
+                    "order": entry["order"], "depth": entry["depth"]})
+        used += cost
+    return out
+
+def _lore_block(sess, hits):
     if not hits:
         return ""
     lead = (sess.get("user_name") or "").strip()
     return ("【世界书（本轮相关设定）】\n"
             + "\n".join("· " + fill_names(h["content"], lead) for h in hits))
+
+def build_lore_block(sess, recent_text=""):
+    """所有命中合成一块（不管位置）；build_messages 按 depth 分开插。"""
+    return _lore_block(sess, lore_hits(sess, recent_text))
 
 
 
@@ -571,9 +641,10 @@ def build_messages(sess, speaker=None):
         str(m.get("content") or m.get("narrator") or "")
         for m in (sess.get("messages") or [])[-LORE_SCAN_MESSAGES:]
     )
-    lore = build_lore_block(sess, recent)
-    if lore:
-        messages.insert(0, {"role": "system", "content": lore})
+    hits = lore_hits(sess, recent)
+    top_hits = [h for h in hits if not h.get("depth")]
+    if top_hits:
+        messages.insert(0, {"role": "system", "content": _lore_block(sess, top_hits)})
     # 压缩不删消息，只是把游标推到摘要覆盖到的位置；
     # 消息本身留着给界面回看、导出和重写用
     history = sess.get("messages") or []
@@ -620,6 +691,20 @@ def build_messages(sess, speaker=None):
                        if messages[i].get("role") == "user"),
                       max(1, len(messages) - 3))
             messages.insert(at, {"role": "system", "content": anchor})
+    # 指定了「倒数第 N 条消息前」的世界书条目，在历史拼完后再插。
+    # 从近到远插：先插位置靠后的，前面那些序号不会被打乱。
+    deep = {}
+    for hit in hits:
+        depth = int(hit.get("depth") or 0)
+        if depth > 0:
+            deep.setdefault(depth, []).append(hit)
+    if deep:
+        base_len = len(messages)
+        for depth in sorted(deep):
+            block = _lore_block(sess, deep[depth])
+            if block:
+                messages.insert(max(1, base_len - depth),
+                                {"role": "system", "content": block})
     level, (tlo, thi) = input_density(sess)
     if mode_for(sess) == "rp":
         # 尾巴和 rules 必须同一个口径。rules 里的合计上限按「旁白 + 每人一份」

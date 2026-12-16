@@ -151,11 +151,15 @@ export async function sendFromInput() {
   await sendMessage(text, { isRetry: false });
 }
 
-export async function retryLast(text) {
+export async function retryLast(text, swipe = false) {
   // 这三条以前都是静默 return，点了重发什么都不发生，看着像按钮坏了
   if (!state.session) { toast('还没选中对话', 'error'); return; }
   if (state.busy) { toast('上一轮还在生成，等它写完再重发', 'error'); return; }
   if (!text) { toast('这条前面没有可以重发的用户消息', 'error'); return; }
+  if (swipe) {
+    await sendMessage(text, { isRetry: true, isSwipe: true });
+    return;
+  }
   // 只有「上一条就是这条没答上的用户消息」才算重试；
   // 否则后端会真的新增一条，界面也必须把它渲染出来
   const msgs = state.session.messages || [];
@@ -192,7 +196,7 @@ function hideStopButton() {
   if (send) send.classList.remove('hidden');
 }
 
-async function sendMessage(text, { isRetry, isContinue }) {
+async function sendMessage(text, { isRetry, isContinue, isSwipe }) {
   const s = state.session;
   if (!s.ai_role && !s.world) {
     toast('先点右上角「设定」，把角色和背景写一下', 'error');
@@ -274,7 +278,10 @@ async function sendMessage(text, { isRetry, isContinue }) {
 
     await streamSSE(
       '/api/chat',
-      { session_id: s.id, message: text || '', retry: !!isRetry, continue: !!isContinue },
+      {
+        session_id: s.id, message: text || '', retry: !!isRetry,
+        continue: !!isContinue, swipe: !!isSwipe,
+      },
       (ev) => {
         if (ev.type === 'speaker') {
           speaker = ev.name || '';
@@ -320,6 +327,10 @@ async function sendMessage(text, { isRetry, isContinue }) {
                 }
               }
               if (turnBox.parentNode) turnBox.remove();
+            } else if (isSwipe) {
+              // 新候选已经由后端并进原消息了。本地 s.messages 里还是旧版本，
+              // 先保留这轮临时渲染，等会话拉回来再整表重绘，避免闪一下旧候选。
+              current = renderTurn(turnBox, turn) || current;
             } else {
               // 完成后重排：先画外音，再按发言顺序排角色气泡
               current = renderTurn(turnBox, turn) || current;
@@ -363,7 +374,18 @@ async function sendMessage(text, { isRetry, isContinue }) {
           //
           // 只在还停在这一局时才画：renderMessages 读的是 state.session，
           // 中途切走了的话画出来的是你正看着的那一局，不是刚写完的这一局。
-          if (state.session === s) renderMessages();
+          if (isSwipe) {
+            if (state.session && state.session.id === s.id) {
+              // 完成时后端已把新回复并入原消息；拉回带 swipes 的那份再重绘。
+              // 这期间保留刚画好的临时 turn，用户不会看到内容闪回旧候选。
+              refreshCurrentSession().then((fresh) => {
+                if (fresh && state.session && state.session.id === s.id) {
+                  renderMessages();
+                  syncAll();
+                }
+              }).catch(() => { /* 最后 finally 还会再拉一次 */ });
+            }
+          } else if (state.session === s) renderMessages();
           // 剩下的尾巴不管有没有句号都念完
           flushStream();
         }
@@ -410,7 +432,8 @@ async function sendMessage(text, { isRetry, isContinue }) {
     setTimeout(() => focusComposer(), 60);
 
     // 停止也算没答上，只是把话说清楚，别让人以为是模型挂了
-    if (!success && !(draftShown)) appendRetryHint(text, state.stopped);
+    // 换候选失败时旧回复还在，不需要再挂一个「重试上一条」
+    if (!success && !(draftShown) && !isSwipe) appendRetryHint(text, state.stopped);
 
     // 首次渲染已经在 done 里做完了，这里只校准差异。
     // 任何抛出都不能把已经画好的界面拖垮，所以各自包住。

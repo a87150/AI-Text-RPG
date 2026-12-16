@@ -47,7 +47,8 @@
          "lines": [{"speaker": "甲", "text": "台词"}, {"speaker": "乙", "text": "另一句"}],
          "reasoning": "模型这轮的思考过程（可选，只折叠显示，不进上下文）"}
       ],
-      "lore": [{"keys": "某酒馆", "content": "城南的酒馆，老板欠甲一条命。"}]
+      "lore": [{"keys": "某酒馆", "content": "城南的酒馆，老板欠甲一条命。",
+                "order": 3, "depth": 0, "turn": 2}]
     }
 
 facts 里 state 为 resolved 的是被取代的旧说法：注入和面板都只用 active，它留着只是备查。
@@ -64,6 +65,15 @@ character 的 state 和 history 由模型每轮的「【变化】」维护；第
 
 assistant 消息还可能带 `reasoning`：模型这轮交出的思考文本，最多 6000 字。只有推理模型和界面请求
 成功时才有，旧会话没有这个字段；它只给界面折叠看，不进下一轮上下文和摘要，也不算正文。
+
+assistant 消息还可能带 `swipes` 和 `swipe`：`swipes` 是候选数组，每项只有处理正文需要的字段
+（content / narrator / speaker / lines / reasoning），`swipe` 是当前候选下标（0 起）。消息本身
+仍保存当前候选的同一份正文。旧会话没有这两个字段。切换候选只改正文相关字段，不碰 status /
+facts / characters / turn / snap。
+
+世界书条目可以带 `order`（优先级，-99..99，默认 0）和 `depth`（插入位置，0..20，默认 0；
+0 表示最前，N 表示倒数第 N 条消息前）。接口保存时会把两者夹到范围内，老条目缺字段按 0 处理。
+`turn` 是自动攒出的词条所属轮次，分叉时用来筛掉还没发生的设定。
 
 status.items 是 {人名: "东西、东西"}；模型写成没有归属的一串时退回字符串，界面上标「（公共）」。
 
@@ -181,6 +191,7 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
     POST   /api/sessions/<sid>/character-pick   角色满时换人，落定 pending_character
     GET    /api/stories                   故事列表
     POST   /api/stories                   新建故事
+    POST   /api/stories/import-card       导入 SillyTavern 角色卡（multipart，必须带 X-Card-Upload 头）
     GET    /api/stories/<id>              读故事
     PUT    /api/stories/<id>              改故事
     DELETE /api/stories/<id>              删故事
@@ -198,12 +209,13 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
 
     POST   /api/sessions/<sid>/rewind     从某条消息重写
     PUT    /api/sessions/<sid>/message    就地编辑某条消息
+    POST   /api/sessions/<sid>/swipe      切换一条 AI 回复的候选（index + to）
     POST   /api/sessions/<sid>/branch     从某条分叉出新会话
     POST   /api/sessions/<sid>/commit_partial   把停下来的半段当正式回复存下
 
 流式生成（SSE）：
 
-    POST   /api/chat                      发一条消息并生成
+    POST   /api/chat                      发一条消息并生成；swipe=true 时给最新一条 AI 回复换候选
     POST   /api/chat/stop                 喊停正在生成的那一轮（断流不算停）
     POST   /api/sessions/<sid>/opening    生成开场白
     POST   /api/enhance                   单项设定生成

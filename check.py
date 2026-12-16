@@ -35,8 +35,24 @@ import rp.storage as rp_storage  # noqa: E402
 import rp.stories as rp_stories
 import rp.covers as rp_covers  # noqa: E402
 import rp.snapshots as rp_snapshots  # noqa: E402
+import rp.cards as rp_cards  # noqa: E402
 
 FAILED = []
+
+def _png_card(card, keyword="chara"):
+    """造一张最小 PNG 角色卡：一个 tEXt 文本块 + IEND，用来测 PNG 解析。"""
+    import base64
+    import struct
+    import zlib
+    text = base64.b64encode(json.dumps(card, ensure_ascii=False).encode("utf-8"))
+    payload = keyword.encode("ascii") + b"\0" + text
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"tEXt", payload)
+            + chunk(b"IEND", b""))
 
 def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ((" :: " + str(detail)) if detail and not ok else ""))
@@ -273,6 +289,69 @@ def main():
           and bool(last_plain.get("narrator")),
           (last_plain, plain_body[:160]))
 
+    # 8b. 候选回复（swipes）：旧回复留在会话里，成功后合并，失败不丢旧版
+    _sw = rp_storage.new_session("候选测试")
+    _sw["mode"] = "rp"
+    _sw["user_name"] = "我"
+    _sw["characters"] = [{"name": "甲", "role": "旧城守夜人", "state": "站着", "history": []}]
+    _sw["messages"] = [
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "旧回复", "speaker": "甲", "turn": 1,
+         "snap": {"status": {"present": ["甲"]}, "states": {"甲": "站着"}, "names": ["甲"]}},
+    ]
+    _sw["turn"] = 1
+    rp_storage.save_session(_sw)
+    _sw_mode = MODE["kind"]
+    MODE["kind"] = "final"
+    _sw_ok = client.post("/api/chat", json={
+        "session_id": _sw["id"], "message": "你好", "swipe": True,
+    })
+    _sw_ok.get_data(as_text=True)
+    _sw_after = client.get("/api/sessions/" + _sw["id"]).get_json()
+    _sw_msgs = _sw_after.get("messages") or []
+    _sw_last = _sw_msgs[-1] if _sw_msgs else {}
+    check("换候选不新增消息，旧版和新版并到同一条",
+          len(_sw_msgs) == 2 and len(_sw_last.get("swipes") or []) == 2
+          and (_sw_last["swipes"][0].get("content") or "") == "旧回复"
+          and _sw_last.get("swipe") == 1
+          and (_sw_last.get("content") or "") != "旧回复"
+          and "pending_swipes" not in _sw_after,
+          str(_sw_last)[:200])
+
+    _sw_sel = client.post("/api/sessions/" + _sw["id"] + "/swipe",
+                          json={"index": 1, "to": 0})
+    _sw_sel_body = _sw_sel.get_json() or {}
+    _sw_sel_last = (_sw_sel_body.get("messages") or [{}])[-1]
+    check("切换候选会换回对应正文",
+          _sw_sel.status_code == 200
+          and _sw_sel_last.get("content") == "旧回复"
+          and _sw_sel_last.get("swipe") == 0
+          and (_sw_sel_last.get("swipes") or [{}])[1].get("content", "") != "旧回复",
+          str(_sw_sel.status_code) + " " + str(_sw_sel_last)[:200])
+
+    _sw_fail = rp_storage.new_session("候选失败测试")
+    _sw_fail["mode"] = "rp"
+    _sw_fail["characters"] = [{"name": "甲", "role": "旧城守夜人", "state": "", "history": []}]
+    _sw_fail["messages"] = [
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "旧回复", "speaker": "甲", "turn": 1},
+    ]
+    _sw_fail["turn"] = 1
+    rp_storage.save_session(_sw_fail)
+    MODE["kind"] = "error"
+    _sw_fail_resp = client.post("/api/chat", json={
+        "session_id": _sw_fail["id"], "message": "你好", "swipe": True,
+    })
+    _sw_fail_resp.get_data(as_text=True)
+    _sw_fail_after = client.get("/api/sessions/" + _sw_fail["id"]).get_json()
+    _sw_fail_msgs = _sw_fail_after.get("messages") or []
+    check("换候选失败不删旧回复",
+          len(_sw_fail_msgs) == 2
+          and (_sw_fail_msgs[-1].get("content") or "") == "旧回复"
+          and not (_sw_fail_msgs[-1].get("swipes") or []),
+          str(_sw_fail_after)[:200])
+    MODE["kind"] = _sw_mode
+
     rules_plain = rp_prompts.build_rules("我", "normal", "甲、庚")
     check("一般模式提示词是叙述者口吻",
           "叙述者" in rules_plain and "你这一轮演的就是" not in rules_plain,
@@ -449,6 +528,158 @@ def main():
     check("世界书不再同步进故事模板",
           not (story_after or {}).get("lore"),
           (story_after or {}).get("lore"))
+
+    # 12b. 世界书：递归、预算、优先级、注入位置
+    _lore_rec = json.loads(json.dumps(saved))
+    _lore_rec["lore"] = [
+        {"keys": "酒馆", "content": "酒馆后巷有座钟楼。"},
+        {"keys": "钟楼", "content": "钟楼里藏着旧钟。"},
+        {"keys": "遗迹", "content": "遗迹在城北。"},
+    ]
+    _rec_hits = rp_prompts.lore_hits(_lore_rec, "我推开酒馆的门")
+    check("世界书递归带出二级词条",
+          any("钟楼里藏着旧钟" in h["content"] for h in _rec_hits)
+          and not any("遗迹在城北" in h["content"] for h in _rec_hits),
+          str([h["content"][:10] for h in _rec_hits]))
+
+    _old_ctx_limit = rp_config.writing()["context_limit"]
+    try:
+        rp_config.save_writing({"context_limit": 2000}, persist=False)
+        _lore_bdg = json.loads(json.dumps(saved))
+        _lore_bdg["lore"] = [
+            {"keys": "甲", "content": "低" * 400, "order": 0},
+            {"keys": "甲", "content": "高" * 400, "order": 9},
+        ]
+        _bdg_hits = rp_prompts.lore_hits(_lore_bdg, "甲")
+        check("世界书按上下文预算截断，优先留 order 大的",
+              len(_bdg_hits) == 1 and _bdg_hits[0]["content"].startswith("高"),
+              str([(h["content"][0], h["order"]) for h in _bdg_hits]))
+    finally:
+        rp_config.save_writing({"context_limit": _old_ctx_limit}, persist=False)
+
+    _lore_dp = json.loads(json.dumps(saved))
+    _lore_dp["mode"] = "rp"
+    _lore_dp["turn"] = 0
+    _lore_dp["lore"] = [
+        {"keys": "问", "content": "顶部条目。"},
+        {"keys": "问", "content": "倒数第一前。", "depth": 1},
+        {"keys": "问", "content": "倒数第二前。", "depth": 2},
+    ]
+    _lore_dp["messages"] = [
+        {"role": "user", "content": "一问"},
+        {"role": "assistant", "content": "一答", "speaker": "甲"},
+        {"role": "user", "content": "二问"},
+        {"role": "assistant", "content": "二答", "speaker": "甲"},
+        {"role": "user", "content": "三问"},
+    ]
+    _dp_msgs = rp_prompts.build_messages(_lore_dp, "甲")
+    _dp_at = lambda text: next((i for i, m in enumerate(_dp_msgs)
+                                if text in (m.get("content") or "")), -1)
+    _i_top = _dp_at("顶部条目")
+    _i_d2 = _dp_at("倒数第二前")
+    _i_d1 = _dp_at("倒数第一前")
+    check("世界书 depth=0 仍在最前", _i_top == 0, str(_i_top))
+    check("世界书 depth=1 紧挨最后一条用户消息之前",
+          _i_d1 == len(_dp_msgs) - 2 and _dp_msgs[-1].get("role") == "user"
+          and "三问" in (_dp_msgs[-1].get("content") or ""),
+          str((_i_d1, len(_dp_msgs), _dp_msgs[-1].get("content", "")[:20])))
+    check("世界书 depth=2 插在倒数第二条消息前",
+          0 < _i_d2 < _i_d1 and "二答" in (_dp_msgs[_i_d2 + 1].get("content") or ""),
+          str((_i_d2, _dp_msgs[_i_d2 + 1].get("content", "")[:20])))
+
+    _lore_api = client.put("/api/sessions/" + fresh["id"], json={
+        "lore": [{"keys": "测试", "content": "内容", "order": "5", "depth": "99"}],
+    }).get_json()
+    _saved_lore = (_lore_api.get("lore") or [{}])[0]
+    check("世界书 order/depth 随设定保存并被夹到范围",
+          _saved_lore.get("order") == 5 and _saved_lore.get("depth") == 20,
+          str(_saved_lore))
+
+    # 12c. 角色卡导入：V1 / V2 解析、PNG chara 块、路由与坏文件
+    _card_v2 = {
+        "spec": "chara_card_v2",
+        "spec_version": "2.0",
+        "data": {
+            "name": "艾莉",
+            "description": "守夜人，住在钟楼下面。",
+            "personality": "寡言",
+            "scenario": "雨夜旧城，钟楼会在午夜敲响。",
+            "first_mes": "【艾莉】雨还没停。",
+            "system_prompt": "保持冷硬、克制的文风。",
+            "post_history_instructions": "别替用户做决定。",
+            "alternate_greetings": ["另一句开场，不该被导入。"],
+            "character_book": {"entries": [
+                {"keys": ["钟楼", "旧钟"],
+                 "content": "钟楼会在午夜响，没人知道是谁敲的。",
+                 "enabled": True, "insertion_order": 7},
+                {"keys": [], "content": "世上没有神。", "enabled": True},
+                {"keys": ["遗物"], "content": "已经删掉的设定。", "enabled": False},
+            ]},
+        },
+    }
+    _card = rp_cards.parse_card(
+        json.dumps(_card_v2, ensure_ascii=False).encode("utf-8"), "night.json")
+    _draft = rp_cards.card_to_story(_card)
+    _role = _draft["characters"][0]["role"]
+    check("角色卡 V2 解出名称与版本",
+          _card["name"] == "艾莉" and _card["format"] == "v2",
+          str((_card.get("name"), _card.get("format"))))
+    check("角色卡映射到人设 / 世界 / 开场 / 世界书",
+          _draft["title"] == "艾莉"
+          and _draft["characters"][0]["name"] == "艾莉"
+          and "守夜人" in _role and "性格：寡言" in _role
+          and "雨夜旧城" in _draft["world"]
+          and "【角色卡系统说明】" in _draft["world"]
+          and "【回复前提醒】" in _draft["world"]
+          and "【常驻设定】" in _draft["world"]
+          and _draft["opening"].startswith("【艾莉】")
+          and _draft["lore"][0]["keys"] == "钟楼,旧钟"
+          and _draft["lore"][0]["order"] == 7,
+          str(_draft)[:200])
+    _v1 = rp_cards.parse_card(
+        json.dumps({"name": "旧卡", "description": "旧时代角色", "first_mes": "你好"}).encode("utf-8"),
+        "old.json")
+    check("角色卡兼容 V1 平铺 JSON",
+          _v1["name"] == "旧卡" and _v1["format"] == "v1", str(_v1.get("format")))
+
+    _png = _png_card(_card_v2)
+    _png_card_data = rp_cards.parse_card(_png, "night.png")
+    check("角色卡能从 PNG 的 chara 块解出",
+          _png_card_data["name"] == "艾莉" and _png_card_data["format"] == "v2",
+          str(_png_card_data.get("name")))
+
+    import io
+    _imp = client.post(
+        "/api/stories/import-card",
+        data={"file": (io.BytesIO(_png), "night.png")},
+        content_type="multipart/form-data",
+        headers={"X-Card-Upload": "1"})
+    _imp_body = _imp.get_json() or {}
+    check("角色卡导入路由建出一份故事",
+          _imp.status_code == 201 and _imp_body.get("title") == "艾莉"
+          and (_imp_body.get("characters") or [{}])[0].get("name") == "艾莉"
+          and (_imp_body.get("lore") or [{}])[0].get("keys") == "钟楼,旧钟",
+          str(_imp.status_code) + " " + str(_imp_body)[:200])
+    check("导入的故事出现在故事列表",
+          any(s.get("id") == _imp_body.get("id")
+              for s in client.get("/api/stories").get_json()),
+          str(_imp_body.get("id")))
+
+    _bad_card = client.post(
+        "/api/stories/import-card",
+        data={"file": (io.BytesIO(b"{not json"), "bad.json")},
+        content_type="multipart/form-data",
+        headers={"X-Card-Upload": "1"})
+    check("坏角色卡返回 400 和可读错误",
+          _bad_card.status_code == 400
+          and "JSON" in ((_bad_card.get_json() or {}).get("error") or ""),
+          str(_bad_card.status_code) + " " + str(_bad_card.get_json())[:120])
+    _no_head = client.post(
+        "/api/stories/import-card",
+        data={"file": (io.BytesIO(_png), "night.png")},
+        content_type="multipart/form-data")
+    check("角色卡上传没有自定义头时被拒", _no_head.status_code == 403,
+          str(_no_head.status_code))
 
     # 13. 设定扩写：一次一个字段，贴住用户原话、不丢其它角色
     solo = rp_prompts.build_field_prompt(
@@ -990,6 +1221,21 @@ def main():
     check("消息里能折叠查看思考过程",
           "reasoningNode" in _uijs_think and "思考过程" in _uijs_think
           and ".reasoning" in _css_think)
+    check("世界书条目能改优先级和注入位置",
+          "lore-order" in _setjs_persona and "lore-depth" in _setjs_persona
+          and ".lore-meta" in _css_think)
+    check("故事侧栏能导入角色卡",
+          'id="btn-import-card"' in _html and 'id="import-card-file"' in _html
+          and "/api/stories/import-card" in _sessjs_persona
+          and "X-Card-Upload" in _sessjs_persona)
+    _msgops_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
+    _chat_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    check("消息操作条有候选导航与再写候选",
+          "swipe-new" in _uijs_think and "swipe-nav" in _uijs_think
+          and ".swipe-nav" in _css_think
+          and "swipe-new" in _msgops_swipe and "retryLast(text, true)" in _msgops_swipe
+          and "swipe: !!isSwipe" in _chat_swipe
+          and "switchSwipe" in _msgops_swipe)
 
     # 34. 规则文案也按档位分：初级短且硬，高级才谈写法
     def _rule_body(level):

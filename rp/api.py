@@ -22,6 +22,7 @@ from .characters import (
     _trim_book,
 )
 from . import backup
+from . import cards
 from . import metrics
 from .llm import reasoning_supported
 from . import speech
@@ -134,6 +135,44 @@ def _str(data, key, limit=0):
     text = val.strip() if isinstance(val, str) else ""
     return text[:limit] if limit else text
 
+def _clean_lore(entries, keep_turn=True):
+    """面板 / 导入 / 接口来的世界书条目统一成一种形状。
+
+    order（优先级，大的先拿预算，-99～99）和 depth（注入位置，0 = 最前，
+    N = 倒数第 N 条消息前，0～20）是后加的；老数据没有这两个字段时按 0 处理。
+    数字写成乱码就退回默认值，不让一条坏输入把整份设定打成 500。
+    """
+    if not isinstance(entries, list):
+        return []
+    out = []
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        content = str(e.get("content") or "").strip()
+        if not content:
+            continue
+
+        def num(name, lo, hi):
+            try:
+                n = int(e.get(name, 0) or 0)
+            except (TypeError, ValueError):
+                n = 0
+            return max(lo, min(hi, n))
+
+        item = {"keys": str(e.get("keys") or "").replace("，", ",").strip()[:120],
+                "content": content[:2000],
+                "order": num("order", -99, 99),
+                "depth": num("depth", 0, 20)}
+        if keep_turn and "turn" in e:
+            try:
+                item["turn"] = int(e.get("turn") or 0)
+            except (TypeError, ValueError):
+                pass
+        out.append(item)
+        if len(out) >= 40:
+            break
+    return out
+
 # ============================== 入口守卫 ==============================
 # 本机应用没有登录，一个跨站 <form method=post> 就能替用户改写设置、
 # 反复建备份把历史包挤出保留份数。写请求只接受本机来源。
@@ -165,9 +204,10 @@ def _reject_cross_site():
     # 而表单只能发 safelisted 的三种类型，发不出 application/json；
     # 真要发 JSON 就得过预检，而预检过不了。
     ctype = (request.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    # 封面上传走 multipart。跨站表单也能发 multipart，所以要求一个自定义头：
-    # 自定义头会触发预检，而预检过不了。
-    if ctype == "multipart/form-data" and request.headers.get("X-Cover-Upload"):
+    # 封面和角色卡上传走 multipart。跨站表单也能发 multipart，所以要求一个
+    # 自定义头：自定义头会触发预检，而预检过不了。
+    if ctype == "multipart/form-data" and (request.headers.get("X-Cover-Upload")
+                                            or request.headers.get("X-Card-Upload")):
         ctype = "application/json"
     if ctype != "application/json":
         return jsonify({"error": "拒绝非 JSON 写请求"}), 403
@@ -559,11 +599,7 @@ def api_create_session():
         if isinstance(data.get(key), str):
             sess[key] = data[key]
     if isinstance(data.get("lore"), list):
-        sess["lore"] = [
-            {"keys": str(e.get("keys") or "")[:120],
-             "content": str(e.get("content") or "")[:2000]}
-            for e in data["lore"] if isinstance(e, dict) and str(e.get("content") or "").strip()
-        ][:40]
+        sess["lore"] = _clean_lore(data["lore"])
     if isinstance(data.get("characters"), list):
         sess["characters"] = [
             {"name": str(c.get("name") or ""), "role": str(c.get("role") or ""),
@@ -607,6 +643,26 @@ def api_get_story(story_sid):
         return jsonify({"error": "故事不存在"}), 404
     return jsonify(story)
 
+@app.post("/api/stories/import-card")
+def api_import_card():
+    """导入 SillyTavern 角色卡（PNG / JSON），建成一份故事设定。"""
+    file = request.files.get("file")
+    if file is None:
+        return jsonify({"error": "没收到角色卡文件"}), 400
+    raw = file.read()
+    if not raw:
+        return jsonify({"error": "角色卡文件是空的"}), 400
+    try:
+        card = cards.parse_card(raw, file.filename or "")
+        draft = cards.card_to_story(card)
+    except cards.CardError as exc:
+        return jsonify({"error": str(exc)}), 400
+    draft["lore"] = _clean_lore(draft.get("lore"), keep_turn=False)
+    story = new_story(draft.get("title") or DEFAULT_TITLE)
+    update_from(story, draft)
+    save_story(story)
+    return jsonify(story), 201
+
 @app.post("/api/stories")
 def api_create_story():
     data = request.get_json(silent=True) or {}
@@ -620,6 +676,8 @@ def api_update_story(story_sid):
     if not story:
         return jsonify({"error": "故事不存在"}), 404
     data = request.get_json(silent=True) or {}
+    if isinstance(data.get("lore"), list):
+        data["lore"] = _clean_lore(data["lore"], keep_turn=False)
     update_from(story, data)
     save_story(story)
     return jsonify(story)
@@ -1136,7 +1194,7 @@ def api_import_session():
     if isinstance(data.get("facts"), list):
         sess["facts"] = [f for f in data["facts"] if isinstance(f, dict)][:200]
     if isinstance(data.get("lore"), list):
-        sess["lore"] = [e for e in data["lore"] if isinstance(e, dict)][:40]
+        sess["lore"] = _clean_lore(data["lore"])
     if isinstance(data.get("summary"), str):
         sess["summary"] = data["summary"]
     # 上面这些字段都会进 system prompt，快照跟着重算，否则面板显示的还是旧的
@@ -1174,11 +1232,7 @@ def api_update_session(sid):
         if data.get("mode") in MODES:
             sess["mode"] = data["mode"]
         if isinstance(data.get("lore"), list):
-            sess["lore"] = [
-                {"keys": str(e.get("keys") or "")[:120],
-                 "content": str(e.get("content") or "")[:2000]}
-                for e in data["lore"] if isinstance(e, dict) and str(e.get("content") or "").strip()
-            ][:40]
+            sess["lore"] = _clean_lore(data["lore"])
         wanted = data.get("status")
         if isinstance(wanted, dict):
             # 模型判断不准时，用户手动纠正在场名单：只认这几个字段
@@ -1329,6 +1383,51 @@ def _rewind_to(sess, index):
     _restore_snapshot(sess, snap)
     return sess
 
+def _prev_snapshot(msgs, index):
+    """index 之前的最近一份现场快照；没有就返回 None。"""
+    for old in reversed(msgs[:index]):
+        if isinstance(old, dict) and isinstance(old.get("snap"), dict):
+            return old["snap"]
+    return None
+
+SWIPE_FIELDS = ("content", "narrator", "speaker", "lines", "reasoning")
+
+def _swipe_variant(msg):
+    """一条候选只保存正文相关的字段；状态、轮次、账本不属于候选。"""
+    out = {}
+    for key in SWIPE_FIELDS:
+        if key not in msg:
+            continue
+        val = msg.get(key)
+        if key == "lines" and isinstance(val, list):
+            out[key] = [dict(x) for x in val if isinstance(x, dict)]
+        else:
+            out[key] = val
+    return out
+
+def _swipe_variants(msg):
+    """把当前可见正文和已有 swipes 整理成完整的候选列表。"""
+    existing = msg.get("swipes")
+    if isinstance(existing, list) and existing:
+        cur = int(msg.get("swipe") or 0)
+        out = []
+        for i, variant in enumerate(existing):
+            if not isinstance(variant, dict):
+                continue
+            out.append(_swipe_variant(msg) if i == cur else _swipe_variant(variant))
+        if out:
+            return out
+    return [_swipe_variant(msg)]
+
+def _apply_swipe(msg, variant):
+    for key in SWIPE_FIELDS:
+        msg.pop(key, None)
+    for key in SWIPE_FIELDS:
+        if key in variant:
+            val = variant[key]
+            msg[key] = [dict(x) for x in val if isinstance(x, dict)] if (
+                key == "lines" and isinstance(val, list)) else val
+
 def _refresh_context_debug(sess):
     """重算「上下文」面板里那份 system prompt 快照。
 
@@ -1421,11 +1520,11 @@ def api_promote_lore(sid):
         known = {(c.get("keys") or "").strip().lower()
                  for c in cards if isinstance(c, dict)}
         added = 0
-        for e in picked:
+        for e in _clean_lore(picked, keep_turn=False):
             k = (e.get("keys") or "").strip()
             if not k or k.lower() in known:
                 continue
-            cards.append({"keys": k[:120], "content": str(e.get("content") or "")[:2000]})
+            cards.append(e)
             known.add(k.lower())
             added += 1
         if added:
@@ -1487,6 +1586,39 @@ def api_branch(sid):
     cloned["context_tokens"] = context_tokens(cloned)
     cloned["context"] = context_info(cloned)
     return jsonify(cloned)
+
+@app.post("/api/sessions/<sid>/swipe")
+def api_swipe_select(sid):
+    """切换一条 AI 回复的候选正文。状态栏和账本不跟着换，换一段文字而已。"""
+    if is_busy(sid):
+        return jsonify({"error": "这一轮还在生成，等它写完再切候选"}), 409
+    data = request.get_json(silent=True) or {}
+    try:
+        index = int(data.get("index"))
+        to = int(data.get("to"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "索引不合法"}), 400
+    with get_session_lock(sid):
+        sess = load_session(sid)
+        if not sess:
+            return jsonify({"error": "会话不存在"}), 404
+        msgs = sess.get("messages") or []
+        if index < 0 or index >= len(msgs):
+            return jsonify({"error": "索引超出范围"}), 400
+        msg = msgs[index]
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            return jsonify({"error": "只有 AI 回复才有候选"}), 400
+        variants = msg.get("swipes")
+        if not isinstance(variants, list) or len(variants) < 2:
+            return jsonify({"error": "这条回复还没有候选"}), 400
+        if to < 0 or to >= len(variants) or not isinstance(variants[to], dict):
+            return jsonify({"error": "候选序号不合法"}), 400
+        _apply_swipe(msg, variants[to])
+        msg["swipe"] = to
+        save_session(sess)
+        sess["context_tokens"] = context_tokens(sess)
+        sess["context"] = context_info(sess)
+        return jsonify(sess)
 
 @app.post("/api/sessions/<sid>/commit_partial")
 def api_commit_partial(sid):
@@ -2027,6 +2159,13 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning="
     advance_turn(s2)                  # 一般模式也要数轮次，锚定和存档都靠它
     turn_no = int(s2.get("turn") or 0)
     msg["turn"] = turn_no             # 分叉要靠它把账本和轮次退回去
+    pending = s2.pop("pending_swipes", None)
+    if isinstance(pending, list) and pending:
+        variants = [v for v in pending if isinstance(v, dict)]
+        if variants:
+            # 旧候选在前，新回复在最后并设为当前项
+            msg["swipes"] = variants + [_swipe_variant(msg)]
+            msg["swipe"] = len(variants)
     if turn_no > 0 and turn_no % 15 == 0:
         snapshot(s2, "turn")
     # 正文写完了，再单独过一次角色状态。
@@ -2109,6 +2248,7 @@ def api_chat():
     text = _str(data, "message")
     is_retry = bool(data.get("retry"))
     is_continue = bool(data.get("continue"))
+    is_swipe = bool(data.get("swipe"))
 
     if not text and not is_continue:
         return jsonify({"error": "消息不能为空"}), 400
@@ -2139,21 +2279,42 @@ def api_chat():
                 and msgs[-1].get("role") == "user"
                 and msgs[-1].get("content") == text
             )
-            if is_continue:
-                if not resume_from:
+            run_sess = sess
+            if is_swipe:
+                if is_continue:
                     release_busy(sid)
-                    return jsonify({"error": "上一条不是没写完的回复，无从接起"}), 400
-            elif not (is_retry and last_is_same_user):
-                msgs.append({"role": "user", "content": text})
-            # 用户在这句里点了名要加人：直接建卡，不等模型写【新角色】
-            for _nm in parse_add_cast(text):
-                upsert_character(sess, {"name": _nm})
-            if sess.get("title") in ("", DEFAULT_TITLE, "新对话"):
-                sess["title"] = text[:16]
-            speaker = next_speaker(sess)      # 现在恒为空：一轮里在场角色各自发言
-            cast = [c["name"] for c in ensure_characters(sess)]
-            save_session(sess)
-            messages = build_messages(sess, speaker)
+                    return jsonify({"error": "换候选不能和续写一起用"}), 400
+                if (len(msgs) < 2
+                        or not isinstance(msgs[-1], dict)
+                        or msgs[-1].get("role") != "assistant"
+                        or not any(isinstance(m, dict) and m.get("role") == "user"
+                                   for m in msgs[:-1])):
+                    release_busy(sid)
+                    return jsonify({"error": "只有最新一条 AI 回复才能换候选"}), 400
+                # 真实会话先不动：在影子会话上退掉旧回复和它写的状态。
+                # 生成期间旧回复仍留在界面上；失败了也不用把旧版找回来。
+                run_sess = json.loads(json.dumps(sess))
+                shadow_msgs = run_sess.get("messages") or []
+                prev_snap = _prev_snapshot(shadow_msgs, len(shadow_msgs) - 1)
+                _rewind_to(run_sess, len(shadow_msgs) - 1)
+                if prev_snap is not None:
+                    _restore_snapshot(run_sess, prev_snap)
+            else:
+                if is_continue:
+                    if not resume_from:
+                        release_busy(sid)
+                        return jsonify({"error": "上一条不是没写完的回复，无从接起"}), 400
+                elif not (is_retry and last_is_same_user):
+                    msgs.append({"role": "user", "content": text})
+                # 用户在这句里点了名要加人：直接建卡，不等模型写【新角色】
+                for _nm in parse_add_cast(text):
+                    upsert_character(sess, {"name": _nm})
+                if sess.get("title") in ("", DEFAULT_TITLE, "新对话"):
+                    sess["title"] = text[:16]
+                save_session(sess)
+            speaker = next_speaker(run_sess)      # 现在恒为空：一轮里在场角色各自发言
+            cast = [c["name"] for c in ensure_characters(run_sess)]
+            messages = build_messages(run_sess, speaker)
             if resume_from:
                 messages.append({"role": "assistant", "content": resume_from})
                 messages.append({"role": "user", "content": (
@@ -2194,7 +2355,7 @@ def api_chat():
         yield sse({"type": "speaker", "name": speaker})
         # 硬下限会跟密度打架：thin 只要求写二十来字，却被五十字的门槛，
         # 打回重试，重试只会往多里写
-        _floor = max(10, min(MIN_CHAT_CHARS, input_density(sess)[1][0]))
+        _floor = max(10, min(MIN_CHAT_CHARS, input_density(run_sess)[1][0]))
         answer, attempts_used = yield from _stream_model(
             messages, speaker, temperature, tier_limits()["attempts"], use_rp,
             _floor, sid=sid, sink=parts, reasoning_sink=reasoning)
@@ -2203,7 +2364,9 @@ def api_chat():
         # 否则点了停止屏幕上什么都没有，想重发都找不到地方点
         if answer is None:
             if stop_requested(sid):
-                _save_partial(sid, "".join(parts), speaker, use_rp, cast)
+                # 换候选时旧回复仍好好的，半截别追加到它后面
+                if not is_swipe:
+                    _save_partial(sid, "".join(parts), speaker, use_rp, cast)
                 metrics.note("stream.stop", sid=sid, stage="partial")
                 metrics.end(sid, ok=False, cancelled=True)
             return
@@ -2224,7 +2387,8 @@ def api_chat():
             return
 
         if stop_requested(sid):
-            _save_partial(sid, answer, speaker, use_rp, cast)
+            if not is_swipe:
+                _save_partial(sid, answer, speaker, use_rp, cast)
             metrics.note("stream.stop", sid=sid, stage="before_commit")
             metrics.end(sid, ok=False, cancelled=True)
             return                # 用户已经点了停止，这一轮不算完成
@@ -2239,6 +2403,23 @@ def api_chat():
                 yield sse({"type": "error",
                            "message": "这一局在生成过程中被删掉了，刚写的内容没能存下。"})
                 return
+            if is_swipe:
+                # 真实会话到提交这一步才动：旧回复收成候选，再按它产生之前的
+                # 现场落下新回复。生成中途失败的话，旧回复一直留在会话里。
+                smsgs = s2.get("messages") or []
+                old = smsgs[-1] if smsgs else None
+                if not (isinstance(old, dict) and old.get("role") == "assistant"):
+                    metrics.note("stream.lost", sid=sid, stage="swipe_gone")
+                    metrics.end(sid, ok=False)
+                    yield sse({"type": "error",
+                               "message": "要换候选的那条回复已经变了，这次没有存下。"})
+                    return
+                prev_snap2 = _prev_snapshot(smsgs, len(smsgs) - 1)
+                variants = _swipe_variants(old)
+                _rewind_to(s2, len(smsgs) - 1)
+                if prev_snap2 is not None:
+                    _restore_snapshot(s2, prev_snap2)
+                s2["pending_swipes"] = variants
             _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True,
                          reasoning="".join(reasoning))
             # 状态更新要用这一轮的正文；不续写才有意义

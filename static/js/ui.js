@@ -643,6 +643,8 @@ export function renderContextDetail() {
         key.textContent = hit2.keys || '';
         const body = document.createElement('span');
         body.textContent = hit2.content || '';
+        row.title = '优先 ' + (hit2.order || 0)
+          + (hit2.depth ? ' · 插在倒数第 ' + hit2.depth + ' 条消息前' : ' · 跟系统提示词放最前');
         row.append(key, body);
         list.appendChild(row);
       }
@@ -1575,15 +1577,40 @@ export function buildMessage(role, content, name, edited) {
 }
 
 /** 每条消息右下角的操作条。只给自己写的话提供编辑，改 AI 的话没有意义。 */
-function toolsNode(role, isLast) {
+function toolsNode(role, isLast, msg, canNewSwipe) {
   const acts = role === 'user'
     ? [['speak', '🔊', '念这一段'], ['edit', '✎', '编辑这句话'], ['rewrite', '↻', '重发这句'], ['branch', '⧉', '从这里分叉']]
     : [['speak', '🔊', '念这一段'], ['rewrite', '↻', '删掉这条及之后重新生成'], ['branch', '⧉', '从这里分叉']]
+      .concat(canNewSwipe ? [['swipe-new', '⇆', '再写一个候选（保留这一条）']] : [])
       .concat(isLast ? [['continue', '▶', '这条没写完，接着往下写']] : []);
   const bar = document.createElement('div');
   // 最后一条常驻显示：点完停止、或刚写完，鼠标都在下面输入区，
   // 全靠 hover 的话那排按钮就等于不存在，人会以为功能没了
   bar.className = isLast ? 'msg-tools always' : 'msg-tools';
+  // 有多个候选时，同一条回复上显示前一个 / 当前第几个 / 下一个
+  if (role !== 'user' && msg && Array.isArray(msg.swipes) && msg.swipes.length > 1) {
+    const cur = Math.max(0, Math.min(msg.swipes.length - 1, Number(msg.swipe) || 0));
+    const nav = document.createElement('span');
+    nav.className = 'swipe-nav';
+    nav.title = '切换候选：只换这一段的正文，状态栏和账本不跟着回滚';
+    const prev = document.createElement('button');
+    prev.type = 'button';
+    prev.dataset.act = 'swipe-prev';
+    prev.title = '上一个候选';
+    prev.textContent = '‹';
+    prev.disabled = cur <= 0;
+    const count = document.createElement('span');
+    count.className = 'swipe-count';
+    count.textContent = (cur + 1) + '/' + msg.swipes.length;
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.dataset.act = 'swipe-next';
+    next.title = '下一个候选';
+    next.textContent = '›';
+    next.disabled = cur >= msg.swipes.length - 1;
+    nav.append(prev, count, next);
+    bar.appendChild(nav);
+  }
   for (const [act, icon, title] of acts) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -1700,7 +1727,10 @@ export function renderMessages() {
     // 用户喊停留下的半截：不标出来的话，看着和写完的一轮一模一样
     if (m.partial) host.classList.add('is-partial');
     // 只有最后一条 AI 回复能续写：往前接就不是同一轮了
-    host.appendChild(toolsNode(m.role === 'user' ? 'user' : 'assistant', index === msgs.length - 1));
+    const canNewSwipe = m.role === 'assistant' && index === msgs.length - 1
+      && msgs.slice(0, index).some((x) => x.role === 'user');
+    host.appendChild(toolsNode(m.role === 'user' ? 'user' : 'assistant',
+      index === msgs.length - 1, m, canNewSwipe));
     box.appendChild(host);
   });
 

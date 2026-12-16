@@ -50,6 +50,41 @@ function renderLoreList() {
     body.value = item.content || '';
     body.oninput = () => { draftLore[i].content = body.value; };
 
+    // 世界书不是只有「命中/没命中」：同轮多条时按优先拿预算，
+    // 还能指定插到倒数第几条消息前（0 跟系统提示词一起放最前）
+    const meta = document.createElement('div');
+    meta.className = 'lore-meta';
+    const orderWrap = document.createElement('label');
+    orderWrap.className = 'lore-pos';
+    orderWrap.title = '同一轮命中多条时，数字大的先拿预算；范围 -99～99';
+    orderWrap.textContent = '优先 ';
+    const orderIn = document.createElement('input');
+    orderIn.type = 'number';
+    orderIn.min = '-99';
+    orderIn.max = '99';
+    orderIn.step = '1';
+    orderIn.className = 'lore-order';
+    orderIn.value = Number(item.order) || 0;
+    orderIn.oninput = () => { draftLore[i].order = Number(orderIn.value) || 0; };
+    orderWrap.appendChild(orderIn);
+    const depthWrap = document.createElement('label');
+    depthWrap.className = 'lore-pos';
+    depthWrap.title = '0 = 跟系统提示词放最前；N = 插到倒数第 N 条消息之前';
+    depthWrap.textContent = '位置 ';
+    const depthIn = document.createElement('input');
+    depthIn.type = 'number';
+    depthIn.min = '0';
+    depthIn.max = '20';
+    depthIn.step = '1';
+    depthIn.className = 'lore-depth';
+    depthIn.value = Number(item.depth) || 0;
+    depthIn.oninput = () => { draftLore[i].depth = Number(depthIn.value) || 0; };
+    const depthHint = document.createElement('span');
+    depthHint.textContent = '0=最前 · N=倒数第 N 条前';
+    depthWrap.appendChild(depthIn);
+    depthWrap.appendChild(depthHint);
+    meta.append(orderWrap, depthWrap);
+
     const head = document.createElement('div');
     head.className = 'lore-head';
     const ai = document.createElement('button');
@@ -117,7 +152,7 @@ function renderLoreList() {
     }
 
     head.append(ai, undo, del);
-    card.append(head, keys, body);
+    card.append(head, keys, body, meta);
     box.appendChild(card);
   });
   syncUndoButtons();
@@ -138,7 +173,7 @@ export async function pushAllLore() {
 }
 
 export function addLoreEntry() {
-  draftLore.push({ keys: '', content: '' });
+  draftLore.push({ keys: '', content: '', order: 0, depth: 0 });
   renderLoreList();
   const box = $('#lore-list');
   const last = box && box.querySelector('.lore-item:last-child .lore-keys');
@@ -343,7 +378,10 @@ export async function runAsk() {
         .filter((c) => c.name || c.role),
       rules: note,   // 这次的要求就是这一项的写作要求
       opening: val('#f-opening'),
-      lore: draftLore.map((e) => ({ keys: e.keys || '', content: e.content || '' })),
+      lore: draftLore.map((e) => ({
+        keys: e.keys || '', content: e.content || '',
+        order: Number(e.order) || 0, depth: Number(e.depth) || 0,
+      })),
       mode: draftMode,
     }, (ev) => {
       if (ev.type === 'result') text = (ev.data && ev.data.text) || '';
@@ -584,7 +622,10 @@ export async function saveSettings() {
     user_state: val('#f-user-state'),   // 故事存一份，之后开的每一局都继承
     characters,
     lore: draftLore
-      .map((e) => ({ keys: (e.keys || '').trim(), content: (e.content || '').trim() }))
+      .map((e) => ({
+        keys: (e.keys || '').trim(), content: (e.content || '').trim(),
+        order: Number(e.order) || 0, depth: Number(e.depth) || 0,
+      }))
       .filter((e) => e.content),
     // 角色表是唯一来源，第一个角色就是 AI 角色
     ai_name: characters.length ? characters[0].name : '',
@@ -649,7 +690,10 @@ function enhanceContext() {
     opening: val('#f-opening'),
     user_state: val('#f-user-state'),
     mode: draftMode,
-    lore: draftLore.map((e) => ({ keys: e.keys || '', content: e.content || '' })),
+    lore: draftLore.map((e) => ({
+      keys: e.keys || '', content: e.content || '',
+      order: Number(e.order) || 0, depth: Number(e.depth) || 0,
+    })),
     characters: draftChars
       .map((c) => ({ name: (c.name || '').trim(), role: (c.role || '').trim(),
                      state: (c.state || '').trim() }))

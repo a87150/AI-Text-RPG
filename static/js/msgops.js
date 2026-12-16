@@ -63,6 +63,57 @@ async function branch(index) {
   }
 }
 
+/** 给最新一条 AI 回复再写一个候选：旧版收进 swipes，再走一次重发。 */
+async function newSwipe(index) {
+  if (!state.session) { toast('还没选中对话', 'error'); return; }
+  if (state.busy) { toast('正在生成，稍后再换候选', 'error'); return; }
+  const msgs = messagesOf();
+  const msg = msgs[index];
+  if (!msg || index !== msgs.length - 1 || msg.role !== 'assistant') {
+    toast('只能给最新一条 AI 回复换候选', 'error');
+    return;
+  }
+  const s = state.session;
+  if (!s.ai_role && !s.world) {
+    toast('先点右上角「设定」，把角色和背景写一下', 'error');
+    return;
+  }
+  const text = userTextBefore(index);
+  if (!text) { toast('这条回复前面没有可以重发的用户消息', 'error'); return; }
+  try {
+    // 不删旧回复：后端在影子会话里生成，成功后把新旧并进同一条消息；
+    // 生成失败时旧回复原样留着，待发送的界面上也不会少东西。
+    await retryLast(text, true);
+  } catch (e) {
+    toast('换候选失败：' + e.message, 'error');
+  }
+}
+
+/** 在同一条回复的候选之间切换；只换正文，状态不回滚。 */
+async function switchSwipe(index, delta) {
+  if (!state.session) return;
+  if (state.busy) { toast('正在生成，稍后再切候选', 'error'); return; }
+  const msg = messagesOf()[index];
+  const list = (msg && msg.swipes) || [];
+  if (!list.length) return;
+  const cur = Math.max(0, Math.min(list.length - 1, Number(msg.swipe) || 0));
+  const to = cur + delta;
+  if (to < 0 || to >= list.length) return;
+  const sid = state.session.id;
+  try {
+    const updated = await api('/api/sessions/' + sid + '/swipe', {
+      method: 'POST', body: { index, to },
+    });
+    // 切换请求在路上时可能已经换了会话，别把旧局的会话按到新局头上
+    if (!state.session || state.session.id !== sid) return;
+    state.session = updated;
+    renderMessages();
+    syncAll();
+  } catch (e) {
+    toast('切换候选失败：' + e.message, 'error');
+  }
+}
+
 /** 这条后面还有别人的话吗？没有就不用问，重生成也无从谈起。 */
 function hasAfter(index) {
   return messagesOf().length > index + 1;
@@ -169,7 +220,8 @@ function startEdit(index, host) {
 // 同一个按钮上一次没跑完就不接第二次。
 // state.busy 是异步置位的，连点两下会都在它变 true 之前进来，所以靠不住。
 // speak 不用这个：它自己要把第二下当暂停。
-const BUSY_ACTS = new Set(['rewrite', 'branch', 'continue']);
+const BUSY_ACTS = new Set(['rewrite', 'branch', 'continue', 'swipe-new',
+  'swipe-prev', 'swipe-next']);
 const _inFlight = new WeakSet();
 
 export function bindMessageActions() {
@@ -190,6 +242,9 @@ export function bindMessageActions() {
       try {
         if (act === 'rewrite') await rewrite(index);
         else if (act === 'branch') await branch(index);
+        else if (act === 'swipe-new') await newSwipe(index);
+        else if (act === 'swipe-prev') await switchSwipe(index, -1);
+        else if (act === 'swipe-next') await switchSwipe(index, 1);
         else await continueLast();
       } finally {
         _inFlight.delete(btn);

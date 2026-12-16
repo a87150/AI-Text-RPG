@@ -372,6 +372,15 @@ body.story-view #btn-search { display: none; }
 }
 .lore-item .lore-keys { grid-column: 1; }
 .lore-item .lore-body { grid-column: 1 / -1; min-height: 68px; }
+.lore-meta {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 16px;
+  align-items: center; font-size: var(--fs-s); color: var(--text-mute);
+}
+.lore-pos {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px;
+}
+.lore-pos input { width: 54px; padding: 2px 6px; font-size: var(--fs-s); }
+.lore-pos span { color: var(--text-mute); }
 .lore-item .lore-del {
   border: 1px solid var(--border-strong);
   background: transparent; color: var(--text-mute); border-radius: 7px;
@@ -524,6 +533,13 @@ body.story-view #btn-search { display: none; }
   font-size: var(--fs-s); line-height: 1.5; padding: 0 6px;
 }
 .msg-tools button:hover { color: var(--text); border-color: var(--accent); }
+.swipe-nav { display: inline-flex; align-items: center; gap: 2px; margin-right: 4px; }
+.swipe-nav .swipe-count {
+  min-width: 2.4em; text-align: center;
+  font-size: var(--fs-s); color: var(--text-mute);
+}
+.msg-tools .swipe-nav button { padding: 0 4px; }
+.msg-tools .swipe-nav button:disabled { opacity: .35; cursor: default; }
 
 .edit-area {
   width: 100%; resize: none; box-sizing: border-box;
