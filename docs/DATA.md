@@ -201,6 +201,7 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
     GET    /api/stories                   故事列表
     POST   /api/stories                   新建故事
     POST   /api/stories/import            导入导出的故事 JSON（新建一份）
+    POST   /api/stories/import-card       导入 SillyTavern 角色卡（multipart，必须带 X-Card-Upload 头）
     GET    /api/stories/<id>/export.json  导出故事：设定 / 角色 / 世界书
     GET    /api/stories/<id>              读故事
     PUT    /api/stories/<id>              改故事

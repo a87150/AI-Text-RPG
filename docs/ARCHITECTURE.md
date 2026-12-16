@@ -14,6 +14,7 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
     rp/llm.py                   与模型通信：流式解析、重试、剥离思考与状态残渣
     rp/prompts/                 提示词：system 怎么拼、状态格式、规则文案
     rp/characters.py            回合解析：把模型输出拆成旁白/台词/状态/新角色
+    rp/cards.py                 角色卡导入：PNG 文本块 / JSON（V1-V3）解析成故事草稿
     rp/context.py               上下文长度计算与压缩
     rp/memory.py                长期记忆：旧对话切片、Ollama 嵌入与检索
     rp/storage.py               会话 JSON 读写 + 每会话一把锁

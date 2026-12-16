@@ -71,6 +71,7 @@ from .prompts import (
 )
 from . import covers as cover_store
 from . import memory as memory_store
+from . import cards
 from .stories import (
     apply_to, delete_story, list_stories, load_story, new_story, save_story,
     update_from, fill_names, STORY_FIELDS,
@@ -205,9 +206,10 @@ def _reject_cross_site():
     # 而表单只能发 safelisted 的三种类型，发不出 application/json；
     # 真要发 JSON 就得过预检，而预检过不了。
     ctype = (request.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    # 封面上传走 multipart。跨站表单也能发 multipart，所以要求一个
+    # 封面和角色卡上传走 multipart。跨站表单也能发 multipart，所以要求一个
     # 自定义头：自定义头会触发预检，而预检过不了。
-    if ctype == "multipart/form-data" and request.headers.get("X-Cover-Upload"):
+    if ctype == "multipart/form-data" and (request.headers.get("X-Cover-Upload")
+                                            or request.headers.get("X-Card-Upload")):
         ctype = "application/json"
     if ctype != "application/json":
         return jsonify({"error": "拒绝非 JSON 写请求"}), 403
@@ -689,6 +691,26 @@ def api_import_story():
                            if isinstance(c, dict)]
     draft["lore"] = _clean_lore(data.get("lore"), keep_turn=False)
     story = new_story("导入的故事")
+    update_from(story, draft)
+    save_story(story)
+    return jsonify(story), 201
+
+@app.post("/api/stories/import-card")
+def api_import_card():
+    """导入 SillyTavern 角色卡（PNG / JSON），建成一份故事设定。"""
+    file = request.files.get("file")
+    if file is None:
+        return jsonify({"error": "没收到角色卡文件"}), 400
+    raw = file.read()
+    if not raw:
+        return jsonify({"error": "角色卡文件是空的"}), 400
+    try:
+        card = cards.parse_card(raw, file.filename or "")
+        draft = cards.card_to_story(card)
+    except cards.CardError as exc:
+        return jsonify({"error": str(exc)}), 400
+    draft["lore"] = _clean_lore(draft.get("lore"), keep_turn=False)
+    story = new_story(draft.get("title") or DEFAULT_TITLE)
     update_from(story, draft)
     save_story(story)
     return jsonify(story), 201

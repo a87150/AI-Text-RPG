@@ -11,7 +11,7 @@ import {
   loadSessions, createSession, clearSession, compressSession, switchSideView,
   createStory, loadStories, openPickStory, closePickStory, selectStory,
   renderSessionList, renderStoryList, savedView, savedStory, savedSession,
-  openSession,
+  openSession, importCardStory,
 } from './sessions.js';
 import { refreshBackups, runBackup, saveBackupConf } from './backup.js';
 import { sendFromInput, bindRetryEvents } from './chat.js';
@@ -1057,6 +1057,24 @@ async function importSessionFile(e) {
   }
 }
 
+/** 导入角色卡：文件交给后端解析成故事，成功后直接打开那份设定。 */
+async function importCardFile(e) {
+  const input = e.target;
+  const file = input.files && input.files[0];
+  input.value = '';                     // 同一个文件能再选一次
+  if (!file) return;
+  const btn = $('#btn-import-card');
+  if (btn) btn.disabled = true;
+  try {
+    const story = await importCardStory(file);
+    toast('已导入角色卡：' + (story.title || '未命名故事'), 'ok');
+  } catch (err) {
+    toast('导入失败：' + err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 /** 导入故事：读 JSON 交给后端建一份新故事，然后打开它。 */
 async function importStoryFile(e) {
   const input = e.target;
@@ -1146,6 +1164,8 @@ function bindUI() {
   });
   $('#btn-new-story').onclick = newStory;
   $('#btn-new-session').onclick = () => openPickStory();
+  $('#btn-import-card').onclick = () => $('#import-card-file').click();
+  $('#import-card-file').onchange = importCardFile;
   $('#btn-import-story').onclick = () => $('#import-story-file').click();
   $('#import-story-file').onchange = importStoryFile;
   $('#btn-import-session').onclick = () => $('#import-file').click();
