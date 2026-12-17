@@ -1,8 +1,8 @@
 # 下界写死：上个版本的 Flask 4 / requests 3 会改接口，不能让一次 pip install 把环境换成另一套。
 # urllib3 下限是因为 2.6.3 之前有 CVE-2026-21441（重定向 + 压缩弹），
 # 而 llm.py 恰好走 stream=True + 默认跟随重定向。
-flask>=3.1,<4
-requests>=2.32.5,<3
-urllib3>=2.6.3,<3
+flask>=3.1.3,<4
+requests>=2.34.2,<3
+urllib3>=2.8.1,<3
 # 封面缩略图用。安装不上也不影响主流程，下面会回退成直接用原图。
-pillow>=11,<14
+pillow>=13.0.0,<14

@@ -3623,7 +3623,7 @@ def main():
           "LAN_IP=%r 白名单=%r" % (rp_config.LAN_IP, _hosts))
     check("请求体有上限", "MAX_CONTENT_LENGTH" in _cfg)
     check("安全响应头已注入", "X-Content-Type-Options" in _api)
-    check("urllib3 下限跟上 CVE", "urllib3>=2.6.3" in _req)
+    check("urllib3 下限跟上 CVE", "urllib3>=2.8.1" in _req)
     # 光看 requirements 是假绿：声明改了、环境没动，自检也会过。
     # CVE-2026-21441 的触发条件就在 llm.py 的 stream=True 里。
     import urllib3 as _urllib3
