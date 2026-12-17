@@ -325,7 +325,7 @@ def main():
           lt.next_speaker(after_turn))
     check("角色数不超过上限", len(after_turn["characters"]) <= rp_config.writing()["max_characters"])
 
-    # 8. 模式切换：一般模式由系统叙述，不分配发言人
+    # 7. 模式切换：一般模式由系统叙述，不分配发言人
     rp_config.save_mode("normal", persist=False)
     plain = client.post("/api/sessions", json={}).get_json()
     plain_sid = plain["id"]
@@ -424,7 +424,7 @@ def main():
           "各写一段" in rules_rp and "旁白" in rules_rp, rules_rp[:90])
     rp_config.save_mode("rp", persist=False)
 
-    # 9. 模式固定在会话上；故事能复用开多局
+    # 8. 模式固定在会话上；故事能复用开多局
     rp_config.save_mode("normal", persist=False)
     fresh = client.post("/api/sessions", json={}).get_json()
     check("新对话带自己的模式", fresh["mode"] == "normal", fresh.get("mode"))
@@ -516,7 +516,7 @@ def main():
     check("身份能删掉",
           not any(p.get("name") == "林晚" for p in (_del_p.get("personas") or [])), _del_p)
 
-    # 10. 状态面板：剥离、解析、注入
+    # 9. 状态面板：剥离、解析、注入
     status_text = ('【旁白】雨还在下。\n【甲】他收起伞。\n'
                    '<StatusBlock>{"location":"酒馆","time":"深夜",'
                    '"relations":"互相试探","items":["伞","旧钥匙"],'
@@ -536,7 +536,7 @@ def main():
     check("上一轮状态注入下一轮提示词",
           "【此刻的处境】" in prompt and "问清来意" in prompt, prompt[-160:])
 
-    # 11. 消息控制权：重写、就地编辑、分叉
+    # 10. 消息控制权：重写、就地编辑、分叉
     edit_sess = client.post("/api/sessions", json={}).get_json()
     esid = edit_sess["id"]
     raw = rp_storage.load_session(esid)
@@ -569,7 +569,7 @@ def main():
           and len(client.get("/api/sessions/" + esid).get_json()["messages"]) == 3,
           forked.get("story_id"))
 
-    # 12. 世界书：只注入命中关键词的条目
+    # 11. 世界书：只注入命中关键词的条目
     lore_sess = dict(saved)
     lore_sess["lore"] = [
         {"keys": "某酒馆,酒馆", "content": "某酒馆的老板只收旧币。"},
@@ -904,7 +904,7 @@ def main():
     check("角色卡上传没有自定义头时被拒", _no_head.status_code == 403,
           str(_no_head.status_code))
 
-    # 13. 设定扩写：一次一个字段，贴住用户原话、不丢其它角色
+    # 12. 设定扩写：一次一个字段，贴住用户原话、不丢其它角色
     solo = rp_prompts.build_field_prompt(
         "user_role", user_role="我是实习生，想和上司搞暧昧，日常向", rules="别搞悬疑")
     check("单字段提示词只要一个部分",
@@ -941,7 +941,7 @@ def main():
     weak = rp_prompts.ensure_original_kept(brief, "一个年轻女人，在城市的凌晨下班。")
     check("模型漏了简述才补回原文", brief in weak and weak.count("夜班护士") == 1)
 
-    # 14. 一般模式同样用得上整份角色表（只是由系统发言）
+    # 13. 一般模式同样用得上整份角色表（只是由系统发言）
     normal_sess = dict(saved)
     normal_sess["mode"] = "normal"
     normal_sess["characters"] = [
@@ -962,7 +962,7 @@ def main():
     check("RP 模式先钉死身份",
           rp_prompt.startswith("你这一轮就是【庚】本人"), rp_prompt[:30])
 
-    # 15. 思考强度（Ollama 的 reasoning_effort）
+    # 14. 思考强度（Ollama 的 reasoning_effort）
     check("/api/config 下发是否支持思考强度",
           "reasoning_supported" in client.get("/api/config").get_json())
     check("默认思考强度是中等", rp_config.reasoning_effort() == "medium",
@@ -979,7 +979,7 @@ def main():
           saved_conf.get("reasoning_effort"))
     rp_config.save_reasoning("medium", persist=False)
 
-    # 16. 补全只输出正文：去前言、去标题、去重复、整段覆盖简述
+    # 15. 补全只输出正文：去前言、去标题、去重复、整段覆盖简述
     dirty = ("好的，以下是为你生成的角色设定：\n\n**角色卡：**\n\n"
              "我，27 岁，赛博朋克城市的夜班护士，习惯把疲惫藏在利落的手脚里。\n\n"
              "我今年 27 岁，是赛博朋克城市的夜班护士，习惯把疲惫藏在利落的手脚里。\n\n"
@@ -997,7 +997,7 @@ def main():
     gap = rp_prompts.ensure_original_kept(brief, "一个住在城南的年轻女人。")
     check("完全没吸收才补回原文", brief in gap)
 
-    # 17. 故事能单独建、单独改，不牵动任何一局对话
+    # 16. 故事能单独建、单独改，不牵动任何一局对话
     story = client.post("/api/stories", json={}).get_json()
     check("能单独建一份故事", bool(story.get("id")), str(story)[:40])
     saved = client.put("/api/stories/" + story["id"], json={
@@ -1013,7 +1013,7 @@ def main():
     check("删除故事返回成功",
           client.delete("/api/stories/" + story["id"]).get_json().get("ok") is True)
 
-    # 18. 对话和故事的设定互相独立：建局时快照一份，之后各走各的
+    # 17. 对话和故事的设定互相独立：建局时快照一份，之后各走各的
     story2 = client.post("/api/stories", json={}).get_json()
     sess2 = client.post("/api/sessions", json={"story_id": story2["id"]}).get_json()
     client.put("/api/sessions/" + sess2["id"], json={
@@ -1029,7 +1029,7 @@ def main():
           (rp_storage.load_session(sess2["id"]).get("world") or "") != "故事里的世界")
     check("promote_characters 已移除", not hasattr(rp_stories, "promote_characters"))
 
-    # 19. 人设锚定：聊久了把角色核心重插到近处
+    # 18. 人设锚定：聊久了把角色核心重插到近处
     anchor_sess = rp_storage.new_session("锚定测试")
     anchor_sess["characters"] = [{"name": "甲", "role": "守灯人，话少，不主动开口",
                                   "state": "", "history": []}]
@@ -1056,7 +1056,7 @@ def main():
     check("锚定块挨着最后一条用户消息", _ai_idx > 1 and _ai_idx == _last_user - 1,
           "%d / %d" % (_ai_idx, _last_user))
 
-    # 20. 上下文检查器：能看见这一轮发了什么
+    # 19. 上下文检查器：能看见这一轮发了什么
     dbg_sess = rp_storage.new_session("检查器测试")
     dbg_sess["user_role"] = "夜班护士"
     dbg_sess["characters"] = [{"name": "甲", "role": "守灯人", "state": "", "history": []}]
@@ -1150,7 +1150,7 @@ def main():
         check("回环来源算同源", rp_api._same_origin("http://localhost:5000"))
         check("外站来源不算同源", not rp_api._same_origin("https://evil.example"))
 
-    # 21. 事实账本：旧说法让位，不双写
+    # 20. 事实账本：旧说法让位，不双写
     book_sess = {"turn": 3}
     rp_characters.merge_facts(book_sess, ["甲拿走了钥匙"], turn=3)
     rp_characters.merge_facts(book_sess, ["钥匙被甲拿走了"], turn=4)
@@ -1201,7 +1201,7 @@ def main():
     check("不同的事不合并", len(rp_prompts.active_facts(apart)) == 2,
           str(apart["facts"]))
 
-    # 22. 快照：能存能列能回滚
+    # 21. 快照：能存能列能回滚
     snap_sess = rp_storage.new_session("快照测试")
     rp_storage.save_session(snap_sess)
     name = rp_snapshots.snapshot(snap_sess, "settings")
@@ -1217,13 +1217,13 @@ def main():
     check("非法名字读不到",
           rp_snapshots.load_snapshot(snap_sess["id"], "../settings.json") is None)
 
-    # 23. 轮次与快照节奏：0 轮不该触发存档
+    # 22. 轮次与快照节奏：0 轮不该触发存档
     tick = rp_storage.new_session("节拍测试")
     rp_characters.advance_turn(tick)
     check("轮次从 0 开始累加", tick["turn"] == 1, str(tick["turn"]))
     check("第一轮不触发每 15 轮存档", tick["turn"] % 15 != 0)
 
-    # 24. 备份：能打包、抹掉密钥、只认自己的文件名
+    # 23. 备份：能打包、抹掉密钥、只认自己的文件名
     import rp.backup as rp_backup
     made = rp_backup.create("manual")
     check("备份能生成", bool(made.get("name")) and made.get("files", 0) > 0, str(made)[:80])
@@ -1300,7 +1300,7 @@ def main():
     check("删除后再查就没了",
           not any(x["name"] == made["name"] for x in rp_backup.listing()))
 
-    # 25. 定时备份配置：开了能存，越界值夹回范围
+    # 24. 定时备份配置：开了能存，越界值夹回范围
     _bc_prev = rp_config.backup_conf()
     _bc_keep = 4 if _bc_prev.get("keep") != 4 else 5
     _bc_route = client.put("/api/backup-config", json={
@@ -1326,7 +1326,7 @@ def main():
     check("没到期不重复跑",
           rp_backup.due({"enabled": True, "every_minutes": 120}, now - 3600, now) is False)
 
-    # 26. 状态行三种写法都要接住，正文里不许留残渣
+    # 25. 状态行三种写法都要接住，正文里不许留残渣
     NL = chr(10)
     body, status = rp_characters.extract_status(NL.join([
         "他把门让开。",
@@ -1353,14 +1353,14 @@ def main():
     check("纯正文不受影响",
           rp_characters.extract_status("就是一段普通正文。") == ("就是一段普通正文。", None))
 
-    # 27. 设定生成要去掉英文解释行
+    # 26. 设定生成要去掉英文解释行
     cleaned = rp_prompts.clean_generated(NL.join([
         "Here is the setting:", "", "夜班护士我。", "She is calm.", "手上有疤。",
     ]))
     check("生成设定里没有英文行", "Here is" not in cleaned and "She is" not in cleaned, repr(cleaned))
     check("中文正文保留下来", "夜班护士我" in cleaned and "手上有疤" in cleaned, repr(cleaned))
 
-    # 28. 状态格式提醒贴在最后一条 user 上，不能只在 system 里
+    # 27. 状态格式提醒贴在最后一条 user 上，不能只在 system 里
     tail_sess = rp_storage.new_session()
     tail_sess["messages"] = [
         {"role": "user", "content": "我推门进去。", "id": "t1"},
@@ -1370,7 +1370,7 @@ def main():
     last_user = [m for m in built if m["role"] == "user"][-1]["content"]
     check("提醒写进了最后一条用户消息", "[[地点" in last_user, repr(last_user[-40:]))
 
-    # 29. 模型能力档位：格式随之变化，非法值被忽略
+    # 28. 模型能力档位：格式随之变化，非法值被忽略
     base_block = None
     for name in rp_config.TIERS:
         rp_config.save_tier(name, persist=False)
@@ -1388,7 +1388,7 @@ def main():
     check("非法档位被忽略", rp_config.tier() == "basic", rp_config.tier())
     check("配置接口带出档位", client.get("/api/config").get_json()["tier"] == "basic")
 
-    # 30. 在场 / 离场：解析、分组、发言权、状态累积
+    # 29. 在场 / 离场：解析、分组、发言权、状态累积
     scene_status = {"present": ["甲"], "away": ["丙"]}
     scene_chars = [{"name": "甲", "role": "守灯人"},
                    {"name": "乙", "role": "跑堂"},
@@ -1418,7 +1418,7 @@ def main():
               + "丙" + chr(34) + "]" + chr(125) + "</StatusBlock>")[1] or {})
           .get("away") == ["丙"])
 
-    # 31. 只允许改自己的话，改 AI 的台词会被拒
+    # 30. 只允许改自己的话，改 AI 的台词会被拒
     edit_sess2 = client.post("/api/sessions", json={}).get_json()
     rp_storage.save_session(dict(
         rp_storage.load_session(edit_sess2["id"]),
@@ -1433,7 +1433,7 @@ def main():
     check("AI 的正文没被动过",
           (rp_storage.load_session(edit_sess2["id"])["messages"][1].get("speaker")) == "甲")
 
-    # 32. 档位决定注入策略：历史条数、人设长度、账本条数、锚定间隔
+    # 31. 档位决定注入策略：历史条数、人设长度、账本条数、锚定间隔
     def _fat_sess():
         return {"turn": 8, "mode": "rp", "user_name": "甲",
                 "characters": [{"name": "甲", "role": "守灯人，话少。" * 30}],
@@ -1475,7 +1475,7 @@ def main():
     check("配置接口带出完整策略",
           client.get("/api/config").get_json()["tier_limits"]["history_msgs"] == 16)
 
-    # 33. 设置面板是折叠节，备份并进来了，不再有第二个弹窗
+    # 32. 设置面板是折叠节，备份并进来了，不再有第二个弹窗
     _html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     # 默认模式那节已去掉：模式在建局和各自的「设定」里切
     # 文本模型、生图、语音拆成三节之后，加上外观、写作、长期记忆、备份一共七节
@@ -1536,7 +1536,7 @@ def main():
           and "swipe: !!isSwipe" in _chat_swipe
           and "switchSwipe" in _msgops_swipe)
 
-    # 34. 规则文案也按档位分：初级短且硬，高级才谈写法
+    # 33. 规则文案也按档位分：初级短且硬，高级才谈写法
     def _rule_body(level):
         rp_config.save_tier(level, persist=False)
         return rp_prompts.build_rules("我", "rp", "甲")
@@ -1556,7 +1556,7 @@ def main():
         check("第 %s 档带状态说明" % _lv, rp_prompts.status_prompt()[:20] in _full)
     rp_config.save_tier("basic", persist=False)
 
-    # 35. 分叉要把轮次和账本退回分叉点，别把没发生的事带过去
+    # 34. 分叉要把轮次和账本退回分叉点，别把没发生的事带过去
     br = client.post("/api/sessions", json={}).get_json()
     br_sess = rp_storage.load_session(br["id"])
     br_sess["turn"] = 9
@@ -1582,7 +1582,7 @@ def main():
     check("分叉标题带标记", cut["title"].endswith("（分支）"), cut["title"])
     check("分叉换新 id", cut["id"] != br["id"])
 
-    # 36. 备份能还原，且 Key 不会被包里的空值冲掉
+    # 35. 备份能还原，且 Key 不会被包里的空值冲掉
     import rp.backup as rp_backup
     made_restore = client.post("/api/sessions", json={}).get_json()
     client.put("/api/sessions/%s" % made_restore["id"], json={"title": "还原标记"})
@@ -1627,7 +1627,7 @@ def main():
     bad = client.post("/api/backups/%s/restore" % "..%2F..%2Fetc")
     check("非法备份名还原被拒", bad.status_code in (404, 400), str(bad.status_code))
 
-    # 37. 创意程度：温度 + 写法倾向，两样都随档位走
+    # 36. 创意程度：温度 + 写法倾向，两样都随档位走
     check("创意档位有三个", list(rp_config.CREATIVITY_LEVELS) == ["standard", "creative", "wild"])
     _temps = [rp_config.creativity_temp(x) for x in rp_config.CREATIVITY_LEVELS]
     check("温度逐档变高", _temps == sorted(_temps) and len(set(_temps)) == 3, str(_temps))
@@ -1656,7 +1656,7 @@ def main():
           client.post("/api/writing", json={"creativity": "insane"}).get_json()["creativity"]
           == "standard")
 
-    # 38. 设置分节保存 + 还原默认
+    # 37. 设置分节保存 + 还原默认
     client.post("/api/writing", json={"narrator_min": 77, "narrator_max": 88,
                                       "creativity": "wild", "reasoning_effort": "high",
                                       "tier": "advanced", "mode": "rp"})
@@ -1726,7 +1726,7 @@ def main():
     check("按下点也参与判定", "e.target === el && onBackdrop && !moved" in _main)
     check("拖动超过阈值不算点击", "> 8" in _main.split("function bindBackdropClose")[1][:600])
 
-    # 39. 提供方：内置不可删、可自建、ollama 不吃手填模型名、错配会被挡
+    # 38. 提供方：内置不可删、可自建、ollama 不吃手填模型名、错配会被挡
     check("内置提供方只有三个", list(rp_config.PROVIDERS) == ["ollama", "deepseek", "openai"])
     check("内置的不带 custom 标记", rp_config.provider_public("deepseek")["custom"] is False)
 
@@ -1782,7 +1782,7 @@ def main():
     check("下拉里有新增项", "新增提供方" in _main2)
     check("设置面板用全量提供方列表", "state.allProviders || state.providers" in _main2)
 
-    # 40. 回合平衡（跟着用户输入密度走）+ 时间线注入
+    # 39. 回合平衡（跟着用户输入密度走）+ 时间线注入
     def _sess(text, time=""):
         st = {"time": time} if time else {}
         return {"turn": 3, "mode": "rp", "user_name": "我",
@@ -1839,7 +1839,7 @@ def main():
     _css = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("hidden 属性不会被 display 盖掉", "[hidden] { display: none !important; }" in _css)
 
-    # 41. 流式停止（草稿入库）+ Markdown 导出
+    # 40. 流式停止（草稿入库）+ Markdown 导出
     _sp = client.post("/api/sessions", json={}).get_json()
     client.put("/api/sessions/%s" % _sp["id"], json={
         "title": "导出检查", "mode": "rp", "user_name": "我",
@@ -1895,7 +1895,7 @@ def main():
     _api = (ROOT / "static" / "js" / "api.js").read_text(encoding="utf-8")
     check("streamSSE 接受外部中止信号", "signal }" in _api or "signal)" in _api)
 
-    # 42. 一般模式必须把 AI 自己写的旁白喂回上下文（否则每轮都从头起笔）
+    # 41. 一般模式必须把 AI 自己写的旁白喂回上下文（否则每轮都从头起笔）
     _nm = {
         "title": "一般模式", "mode": "normal", "user_name": "我",
         "characters": [{"name": "甲", "role": "守灯人"}],
@@ -1918,7 +1918,7 @@ def main():
     _pairs = [(a["role"], b["role"]) for a, b in zip(_bm, _bm[1:])]
     check("没有连续两条 user 挨着", ("user", "user") not in _pairs)
 
-    # 43. 从这里重写要连轮次和账本一起退，否则 turn 会飘到几十轮
+    # 42. 从这里重写要连轮次和账本一起退，否则 turn 会飘到几十轮
     _rw = client.post("/api/sessions", json={}).get_json()
     _rs = rp_storage.load_session(_rw["id"])
     _rs["messages"] = [
@@ -1950,7 +1950,7 @@ def main():
     client.delete("/api/sessions/%s" % _rw["id"])
     client.delete("/api/sessions/%s" % _br["id"])
 
-    # 44. 账本注入不再写"第几轮"：模型不知道轮次，写个虚高的数字只会让它时间感错乱
+    # 43. 账本注入不再写"第几轮"：模型不知道轮次，写个虚高的数字只会让它时间感错乱
     _fs = {"title": "账本", "mode": "rp", "user_name": "我", "turn": 3,
            "facts": [{"turn": 28, "fact": "钥匙在抽屉里", "state": "active"}]}
     _fm = rp_prompts.build_messages(_fs, None)
@@ -1958,7 +1958,7 @@ def main():
     check("账本注入不带轮次", "第 28 轮" not in _ftext)
     check("账本事实本身还在", "钥匙在抽屉里" in _ftext)
 
-    # 45. 改了自己的话：记下 edited、问要不要重生成
+    # 44. 改了自己的话：记下 edited、问要不要重生成
     _es = client.post("/api/sessions", json={}).get_json()
     _esess = rp_storage.load_session(_es["id"])
     _esess["messages"] = [
@@ -1985,7 +1985,7 @@ def main():
     _uijs = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("消息能渲染已编辑标", "edited-tag" in _uijs and "m.edited" in _uijs)
 
-    # 46. 压缩要有两个闸门：字符超限、或者条数超了历史能带的量
+    # 45. 压缩要有两个闸门：字符超限、或者条数超了历史能带的量
     rp_config.save_tier("basic", persist=False)
     _calls = []
     _orig_model_text = rp_context.model_text
@@ -2057,7 +2057,7 @@ def main():
     finally:
         rp_context.model_text = _orig_model_text
 
-    # 47. 压缩失败不能每轮都重试，得有退避
+    # 46. 压缩失败不能每轮都重试，得有退避
     _backoff_calls = []
     _orig_compress = rp_context.compress_session
     def _boom_compress(sid, *a, **k):
@@ -2080,7 +2080,7 @@ def main():
     check("压缩失败有退避", _backoff_n == 1, str(_backoff_n))
     # 切点对齐用户发言已经由上面「游标落在用户发言上」的行为断言锁住
 
-    # 48. 重写砍进摘要范围时，游标要退，保证重写点前面还留着原文
+    # 47. 重写砍进摘要范围时，游标要退，保证重写点前面还留着原文
     _rs2 = client.post("/api/sessions", json={}).get_json()
     _sv = rp_storage.load_session(_rs2["id"])
     _sv["messages"] = [{"role": "user" if i % 2 == 0 else "assistant",
@@ -2097,7 +2097,7 @@ def main():
           str(_rb2.get("compressed_upto")))
     client.delete("/api/sessions/%s" % _rs2["id"])
 
-    # 49. 角色弹窗只留状态和近况；删除提供方按钮改成图标
+    # 48. 角色弹窗只留状态和近况；删除提供方按钮改成图标
     _uijs2 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     _pop = _uijs2[_uijs2.index("function toggleCharPop"):]
     _pop = _pop[:_pop.index("function ", 40)]
@@ -2111,7 +2111,7 @@ def main():
     check("删除按钮有危险色悬停", ".del-btn:hover" in _css2 and "var(--danger)" in _css2)
     check("删除按钮有键盘焦点样式", ".del-btn:focus-visible" in _css2)
 
-    # 50. 切档位要连「压缩后留几条」一起换
+    # 49. 切档位要连「压缩后留几条」一起换
     for _t, _want in (("basic", 16), ("standard", 40), ("advanced", 60)):
         client.post("/api/writing", json={"tier": _t})
         _cf = client.get("/api/config").get_json()
@@ -2130,7 +2130,7 @@ def main():
     client.delete("/api/sessions/%s" % _pv["id"])
     client.post("/api/writing", json={"tier": "basic"})
 
-    # 51. 顶栏那一行显示当前状态
+    # 50. 顶栏那一行显示当前状态
     _uijs3 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("顶栏画当前状态", "sub-state" in _uijs3 and "🧭" in _uijs3)
     for _f, _lab in (("location", "地点"), ("time", "时间"), ("relations", "关系"),
@@ -2140,7 +2140,7 @@ def main():
     check("顶栏不带物品", "['items', '物品']" not in _uijs3)
     check("数组型字段会拼成顿号", "Array.isArray(v)" in _uijs3)
 
-    # 52. 四个字数设置合起来决定一轮的总量
+    # 51. 四个字数设置合起来决定一轮的总量
     _ws = {"turn": 1, "mode": "rp", "user_name": "我",
            "characters": [{"name": "甲", "role": "守灯人"}],
            "status": {}, "messages": [{"role": "user", "content": "我把外套挂在门边，问他今晚还走不走。"}]}
@@ -2207,7 +2207,7 @@ def main():
           "%s vs %s" % (_tl_hi, _wn["narrator_max"] + _wn["line_max"]))
     rp_config.save_writing({"line_max": _w["line_max"]}, persist=False)
 
-    # 53. 一般模式也要认【新角色】【变化】，这两块以前被整段跳过
+    # 52. 一般模式也要认【新角色】【变化】，这两块以前被整段跳过
     _NL = chr(10)
     _raw = ("雨点砸在窗户上。" + _NL + "【新角色】" + '{"name": "丁", "role": "杂货铺女儿"}'
             + _NL + "【变化】" + '{"name": "乙", "change": "开始招呼新人"}'
@@ -2226,7 +2226,7 @@ def main():
     _n3 = rp_characters.parse_turn("雨还在下。【新角色】{坏掉的 json", None)
     check("写坏的新角色不吞正文", "雨还在下" in _n3["narrator"], _n3["narrator"])
 
-    # 54. 高级档也要提醒写状态行，不然聊久了状态就不更新了
+    # 53. 高级档也要提醒写状态行，不然聊久了状态就不更新了
     rp_config.save_tier("advanced", persist=False)
     _ts = {"turn": 2, "mode": "normal", "user_name": "我", "characters": [],
            "status": {}, "messages": [{"role": "user", "content": "我把外套挂在门边。"}]}
@@ -2240,7 +2240,7 @@ def main():
     check("一般模式规则给了人数上限", ("全场最多 %d 人" % rp_config.writing()["max_characters"]) in _nb2)
     rp_config.save_tier("basic", persist=False)
 
-    # 55. 设置面板的底部按钮固定
+    # 54. 设置面板的底部按钮固定
     _html3 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("设置面板有独立滚动区", 'class="prefs-scroll"' in _html3)
     check("底部按钮在滚动区之外",
@@ -2251,7 +2251,7 @@ def main():
     check("底部按钮不参与滚动", "#prefs-modal .modal-actions" in _css2 and "flex: none" in _css2)
     check("高度按父容器算不写 vh", "max-height: 100%" in _css2)
 
-    # 56. 旁白/叙述的样子：正常字，只留一道线做区分，收尾时不换脸
+    # 55. 旁白/叙述的样子：正常字，只留一道线做区分，收尾时不换脸
     _css3 = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     _ui4 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     _narr_css = _css3[_css3.index(".narrator {"):][:400]
@@ -2265,7 +2265,7 @@ def main():
     check("流式和落盘共用同一套旁白结构",
           _ui4.count("narratorNode(") >= 4)
 
-    # 57. 角色上限由设置决定，最高 10 个；一般模式也要真的写进角色表
+    # 56. 角色上限由设置决定，最高 10 个；一般模式也要真的写进角色表
     _cs = rp_storage.new_session()
     _cs["mode"] = "normal"
     _cs["characters"] = [{"name": "甲", "role": "主角", "state": "", "history": []}]
@@ -2289,7 +2289,7 @@ def main():
           "角色上限" in _html4 and "同时在场角色上限" not in _html4)
     check("输入框 max 跟着改成 10", 'id="w-chars" type="number" min="1" max="10"' in _html4)
 
-    # 58. 物品绑定角色 + 主角也在场上
+    # 57. 物品绑定角色 + 主角也在场上
     _src1, _st1 = rp_characters._take_mark_line("[[物品：乙=纱裙、皮鞭；甲=手机]]")
     check("物品能按人分开",
           _st1.get("items") == {"乙": "纱裙、皮鞭", "甲": "手机"}, str(_st1))
@@ -2302,7 +2302,7 @@ def main():
     check("物品合并不冲掉别人",
           _merged["items"] == {"乙": "纱裙碎了", "甲": "手机"}, str(_merged))
 
-    # 59. 角色满了要问用户，不能静默丢掉
+    # 58. 角色满了要问用户，不能静默丢掉
     _full = rp_storage.new_session()
     _full["mode"] = "normal"
     rp_config.save_writing({"max_characters": 2}, persist=False)
@@ -2320,7 +2320,7 @@ def main():
     check("主角单独成格，不再混进在场名单", "put('主角：')" in _uijs2)
     check("主角也有自己的状态弹层", "if (!c && name === me)" in _uijs2)
 
-    # 62. 圆桌式：一轮旁白 + 在场角色各自发言
+    # 59. 圆桌式：一轮旁白 + 在场角色各自发言
     _round = ("夜深了，客厅只剩一盏灯。" + chr(10) + chr(10)
               + "【乙】她回过头：「你还没睡。」" + chr(10) + chr(10)
               + "【丙】她把膝盖抱得更紧了。")
@@ -2339,7 +2339,7 @@ def main():
     check("规则要求先旁白再逐人发言",
           "旁白" in _rules_rp and "各写一段" in _rules_rp, _rules_rp[:90])
 
-    # 63. 角色卡统一一条「状况」；物品只在他自己的弹层里
+    # 60. 角色卡统一一条「状况」；物品只在他自己的弹层里
     _ui63 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("人物只留一条状况", "['近况'" not in _ui63)
     check("所有角色都有状况行", "rows.push(['状况'" in _ui63)
@@ -2353,7 +2353,7 @@ def main():
     check("顶栏那行不再列物品", "['items', '物品']" not in _ui63)
     check("物品进角色弹层", "status.items[name]" in _ui63)
 
-    # 64. 备份份数可调，上限 30
+    # 61. 备份份数可调，上限 30
     check("备份份数有默认", rp_config.BACKUP_DEFAULTS.get("keep") == 30)
     check("备份份数有上界", rp_config.BACKUP_BOUNDS.get("keep") == (1, 30))
     _bk = rp_config.save_backup_conf({"keep": 99})
@@ -2364,7 +2364,7 @@ def main():
     _h64 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("输入框上限是 30", 'id="backup-keep" min="1" max="30"' in _h64)
 
-    # 65. 角色弹层能点开，且不许用 state 当局部变量名（会撞上模块级 state，TDZ 直接崩）
+    # 62. 角色弹层能点开，且不许用 state 当局部变量名（会撞上模块级 state，TDZ 直接崩）
     _ui65 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     _pop = _ui65[_ui65.index("export function toggleCharPop"):]
     _tail = chr(10) + "def "
@@ -2383,7 +2383,7 @@ def main():
           _many_status.get("present") == ["甲", "乙", "丙", "丁", "戊", "己"],
           str(_many_status.get("present")))
 
-    # 66. 四层对账：常量 / 界面 min-max / 磁盘现值 / 代码引用，任何一层对不上就报
+    # 63. 四层对账：常量 / 界面 min-max / 磁盘现值 / 代码引用，任何一层对不上就报
     _html66 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     _UI_IDS = {
         "narrator_min": "w-narrator-min", "narrator_max": "w-narrator-max",
@@ -2413,7 +2413,7 @@ def main():
     for _k in ("context", "history_msgs", "role_chars", "facts", "anchor_every", "attempts"):
         check("档位键 %s 有人用" % _k, _src66.count('["%s"]' % _k) >= 1)
 
-    # 67. 全文搜索 / 草稿 / 浮标 / 冲突提示
+    # 64. 全文搜索 / 草稿 / 浮标 / 冲突提示
     _s67 = rp_storage.new_session(title="搜索测试")
     _s67["messages"] = [{"role": "user", "content": "我把青瓷瓶放回架子上了"},
                         {"role": "assistant", "narrator": "青瓷瓶在架子上晃了一下"}]
@@ -2441,7 +2441,7 @@ def main():
     check("同一件东西记在多人名下时全列出来",
           "found.set(name, [])" in _chat67 and "owners.join" in _chat67 and "hit.owner " not in _chat67)
 
-    # 68. 数据层：乐观锁、半截幂等、取消标志、物品与事实分工
+    # 65. 数据层：乐观锁、半截幂等、取消标志、物品与事实分工
     _s68 = rp_storage.new_session(title="冲突测试")
     rp_storage.save_session(_s68)
     _stamp = rp_storage.load_session(_s68["id"])["updated_at"]
@@ -2565,7 +2565,7 @@ def main():
     check("物品与事实分工写进提示词",
           "物品只管「此刻谁手里有什么」" in _st68 and "反例" in _st68)
 
-    # 69. 导入与耗时可见
+    # 66. 导入与耗时可见
     _src69 = client.post("/api/sessions", json={}).get_json()
     client.post("/api/sessions/%s/commit_partial" % _src69["id"],
                 json={"content": "他把伞收了。"})
@@ -2586,7 +2586,7 @@ def main():
     check("上下文信息带读写耗时",
           isinstance(_ctx69.get("io"), dict) and "save_ms" in _ctx69["io"])
 
-    # 70. 续写的三个接缝都得在（上一次只改了函数体，签名没改，点发送直接抛 ReferenceError）
+    # 67. 续写的三个接缝都得在（上一次只改了函数体，签名没改，点发送直接抛 ReferenceError）
     _chat70 = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     _sig70 = [l for l in _chat70.split(chr(10)) if "async function sendMessage" in l]
     check("sendMessage 有且只有一个定义", len(_sig70) == 1, len(_sig70))
@@ -2613,7 +2613,7 @@ def main():
     check("历史消息把 lines 也传给了",
           "m.content, m.lines)" in _ui70)
 
-    # 71. 续写拼接、分叉不动原会话、并发写
+    # 68. 续写拼接、分叉不动原会话、并发写
     _j71 = rp_api._join_text
     check("续写：句号尾不重复",
           _j71("他走了。", "他走了。雨还在下。") == "他走了。雨还在下。",
@@ -2658,7 +2658,7 @@ def main():
     check("并发写只成一个，另一个被拦",
           sorted(_codes) == [200, 409], _codes)
 
-    # 72. 故事模板不能被对话改掉
+    # 69. 故事模板不能被对话改掉
     _st72 = client.post("/api/stories", json={"title": "模板72"}).get_json()
     client.put("/api/stories/%s" % _st72["id"], json={
         "title": "模板72",
@@ -2693,7 +2693,7 @@ def main():
           (bool(_blank72.get("story_id")), _n72, len(rp_stories.list_stories())))
     check("建空对话也没碰原模板", _sp72.read_bytes() == _before72)
 
-    # 73. 设定里的 {主角} 占位符
+    # 70. 设定里的 {主角} 占位符
     check("占位符换成真名",
           rp_stories.fill_names("{主角}推开门。", "甲") == "甲推开门。")
     check("没给名字就原样",
@@ -2841,7 +2841,7 @@ def main():
     _multi_md = rp_api.session_to_markdown(_multi)
     check("一轮多角色台词全部进 Markdown 导出",
           "甲的第一段" in _multi_md and "乙的第二段" in _multi_md)
-    # 74. 生成设定时主角给占位符
+    # 71. 生成设定时主角给占位符
     _fp = rp_prompts.build_field_prompt("world", user_name="甲", ai_name="丙",
                                           ai_role="丙是守夜的人。", world="旧城。")
     check("生成设定时主角换成占位符", "{主角}" in _fp)
@@ -2851,7 +2851,7 @@ def main():
           "7. 「我扮演的角色」" in _fp)
     _fpc = rp_prompts.build_field_prompt("character", name="丙", ai_name="丙", ai_role="x")
     check("单张角色卡保留真名", "丙" in _fpc)
-    # 75. 认人：解析与生成项
+    # 72. 认人：解析与生成项
     _c1 = rp_characters.parse_cast("甲｜身份一" + chr(10)
                                    + "- 乙：身份二" + chr(10)
                                    + "无：没用" + chr(10)
@@ -2866,7 +2866,7 @@ def main():
     _c3 = rp_characters.parse_cast("「丙」｜带书名号")
     check("认人去掉书名号", _c3 and _c3[0]["name"] == "丙", str(_c3))
 
-    # 76. 生成时附带的名单行：剥离与收人
+    # 73. 生成时附带的名单行：剥离与收人
     _b1, _n1 = rp_characters.split_cast_line("甲推开门。" + chr(10) + chr(10)
                                               + "角色：乙、丙")
     check("名单行被剥掉", _b1 == "甲推开门。", repr(_b1))
@@ -2906,7 +2906,7 @@ def main():
     _nm2 = (ROOT / "rp" / "prompts" / "normal.md").read_text(encoding="utf-8")
     check("normal.md 也要先判定再写", "不是「已经成了」" in _nm2)
 
-    # 77. 状态标记挤在正文同一行时也要剥掉
+    # 74. 状态标记挤在正文同一行时也要剥掉
     _b77, _s77 = rp_characters._take_mark_line(
         "甲笑了。[[地点：某酒馆|时间：深夜]]说完就走")
     check("行内状态被剥掉、正文留着",
@@ -2928,7 +2928,7 @@ def main():
           rp_characters.strip_status_leaks("甲笑了。[[地点：某酒馆]]说完就走")
           == "甲笑了。说完就走")
 
-    # 78. 重新生成要连摘要一起退，否则旧剧情还在上下文里
+    # 75. 重新生成要连摘要一起退，否则旧剧情还在上下文里
     _rw = rp_storage.new_session("重写测试")
     _rw["messages"] = [
         {"role": "user", "content": "甲推门。", "turn": 1},
@@ -2946,7 +2946,7 @@ def main():
           len(_rw["messages"]) == 3, str(len(_rw["messages"])))
     check("重写后轮次跟着退", _rw["turn"] == 2, str(_rw.get("turn")))
 
-    # 79. 对话里长出来的词条只进这一局，手动才进故事
+    # 76. 对话里长出来的词条只进这一局，手动才进故事
     _L, _R = "【", "】"
     _turn = rp_characters.parse_turn(
         "他推开门。" + chr(10) + _L + "新词条" + _R
@@ -2975,7 +2975,7 @@ def main():
                          json={"all": True}).get_json()
     check("再存一次不重复加", again3.get("added") == 0, str(again3)[:80])
 
-    # 80. 用户点名要加人：直接建卡，不等模型写【新角色】
+    # 77. 用户点名要加人：直接建卡，不等模型写【新角色】
     _s80 = {"characters": [{"name": "甲", "role": "守灯人"}]}
     _c80 = rp_characters.parse_add_cast("加入角色：乙")
     check("点名加人能认出名字", _c80 == ["乙"], str(_c80))
@@ -3077,7 +3077,7 @@ def main():
           [c["name"] for c in _s80["characters"]] == ["甲", "乙"],
           str([c["name"] for c in _s80["characters"]]))
 
-    # 81. 状态补全：独立一次调用把正文里的处境写回角色卡
+    # 78. 状态补全：独立一次调用把正文里的处境写回角色卡
     _orig_text = rp_characters.model_text
     def _fake(messages, temperature=0.8, **kw):
         # 纯文本协议：场景行 + 每个角色一段
@@ -3131,7 +3131,7 @@ def main():
     finally:
         rp_characters.model_text = _orig_text
 
-    # 82. 续写不能新增一条：之前 add_lore 的插入把 return 吞进了 for 循环
+    # 79. 续写不能新增一条：之前 add_lore 的插入把 return 吞进了 for 循环
     sid82 = client.post("/api/sessions", json={}).get_json()["id"]
     client.put("/api/sessions/" + sid82, json={"ai_name": "甲", "ai_role": "警察"})
     _live82 = rp_storage.load_session(sid82)
@@ -3159,7 +3159,7 @@ def main():
     finally:
         MODE["lore"] = False
 
-    # 83. 思考强度要真的发出去：以前只给 ollama 发，选了云端就彻底失效
+    # 80. 思考强度要真的发出去：以前只给 ollama 发，选了云端就彻底失效
     _cap = {}
     class _FakeResp:
         status_code = 200
@@ -3222,7 +3222,7 @@ def main():
     finally:
         rp_llm.requests.post = _orig_post
 
-    # 84. 同一个角色一轮里连着写了两段：要并回去，不能占两个气泡
+    # 81. 同一个角色一轮里连着写了两段：要并回去，不能占两个气泡
     _dupe = rp_characters.parse_turn(
         "【甲】一句话。\n\n【甲】又补一句。\n\n【乙】插一句。",
         "", ["甲", "乙", "丙"])
@@ -3232,7 +3232,7 @@ def main():
           "一句话" in _dupe["lines"][0]["text"] and "又补一句" in _dupe["lines"][0]["text"],
           _dupe["lines"][0]["text"])
 
-    # 85. 模型忘了写【】：最后一个人后面的叙述不能塞进他嘴里
+    # 82. 模型忘了写【】：最后一个人后面的叙述不能塞进他嘴里
     _tl = rp_characters.parse_turn(
         "【乙】你好。\n\n【丙】嗯。\n\n"
         "乙没接丙的话，目光扫过屋子。",
@@ -3245,7 +3245,7 @@ def main():
     check("同一人分段说话不拆", _tl2["lines"][0]["text"].count("别问了") == 1 and "你好" in _tl2["lines"][0]["text"],
           repr(_tl2["lines"][0]["text"]))
 
-    # 86. 模型把别人的段塞进最后一个角色里：主角的、第三人的都要拆出来
+    # 83. 模型把别人的段塞进最后一个角色里：主角的、第三人的都要拆出来
     _mx = rp_characters.parse_turn(
         "【乙】她低头。\n\n甲没接话，扫了一眼。\n\n"
         "【丙心里一沉：完了。她笑了笑：「行」",
@@ -3256,7 +3256,7 @@ def main():
     check("漏写右括号也能认出是谁", _names86 == ["乙", "丙"], str(_names86))
     check("同一人不占两个气泡", len({x["speaker"] for x in _mx["lines"]}) == len(_mx["lines"]))
 
-    # 87. 语言设置：默认中文，能切英文，提示词里真的换了
+    # 84. 语言设置：默认中文，能切英文，提示词里真的换了
     check("默认中文", rp_config.writing().get("language") == "zh", str(rp_config.writing().get("language")))
     check("中文提示里有中文要求", "正文一律用简体中文" in rp_prompts.LANGUAGE_LINES["zh"])
     check("英文提示里有英文要求", "Write everything in English" in rp_prompts.LANGUAGE_LINES["en"])
@@ -3273,7 +3273,7 @@ def main():
     check("故事列表没有主角姓名", "story.user_name" not in _sj)
     check("故事列表还显示局数和角色数", "' 局 · '" in _sj and "character_count" in _sj)
 
-    # 88. 角色表可以真的是空的：没配就没配，不能删了又长回来
+    # 85. 角色表可以真的是空的：没配就没配，不能删了又长回来
     _z = client.post("/api/sessions", json={"mode": "rp"}).get_json()
     check("新建时没配角色就是空表", _z.get("characters") == [], str(_z.get("characters")))
     _z2 = client.put("/api/sessions/" + _z["id"], json={"characters": []}).get_json()
@@ -3379,7 +3379,7 @@ def main():
           'id="btn-export"' in _html and "btn-export-label" in _html
           and "exportCurrent" in _main_io)
 
-    # 89. 用量与费用：能拿到真实 usage 就记真实的，拿不到就不猜
+    # 86. 用量与费用：能拿到真实 usage 就记真实的，拿不到就不猜
     _u = {}
     class _Sse:
         def iter_lines(self, decode_unicode=True):
@@ -3533,7 +3533,7 @@ def main():
     check("面板能读到本轮用量", _snap["usage"]["prompt_tokens"] == 100, str(_snap["usage"]))
     check("面板能读到累计", _snap["total"]["calls"] >= 1, str(_snap["total"]))
 
-    # 90. 重发回滚：消息之外的符生状态也要一起退
+    # 87. 重发回滚：消息之外的符生状态也要一起退
     _rw = {
         "turn": 3,
         "messages": [
@@ -3584,13 +3584,13 @@ def main():
           _rw2["status"] == {} and _rw2["characters"][0]["state"] == "",
           str((_rw2["status"], _rw2["characters"])))
 
-    # 91. 产品名一处不漏：标签页、侧栏品牌、启动日志、README 标题
+    # 88. 产品名一处不漏：标签页、侧栏品牌、启动日志、README 标题
     _tpl = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("标签页标题是代面", "<title>代面 · RP Chat</title>" in _tpl)
     check("侧栏品牌是代面", "🎭 代面<span class=\"ver\"" in _tpl)
     check("旧名不残留", "灵枢" not in _tpl)
 
-    # 92. 一键启动脚本：该跳的跳，不该跳的不能跳
+    # 89. 一键启动脚本：该跳的跳，不该跳的不能跳
     _ps = ROOT / "start.ps1"
     check("启动脚本在根目录", _ps.exists())
     _pst = _ps.read_text(encoding="utf-8-sig")
@@ -3603,7 +3603,7 @@ def main():
     check("启动脚本不传 py -3",
           "'-3'" not in _pst)
 
-    # 93. 安全基线：跨站、Host、体积、CVE 下限
+    # 90. 安全基线：跨站、Host、体积、CVE 下限
     _api = (ROOT / "rp" / "api.py").read_text(encoding="utf-8")
     _cfg = (ROOT / "rp" / "config.py").read_text(encoding="utf-8")
     _req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
@@ -3657,7 +3657,7 @@ def main():
     check("路由表与实现同数", _routes == _rows, "%d vs %d" % (_routes, _rows))
     check("SSE 文档写对字段名", '"content": "正文增量"' in _doc)
 
-    # 94. 前端模块：调用了但从未定义的函数。
+    # 91. 前端模块：调用了但从未定义的函数。
     # syncThemeSeg 就是这么漏的：三处调用、零处定义，而它在
     # openPrefs() 里，抛错位置恰好在 remove('hidden') 之前——设置弹窗永远开不了。
     # node --check 只看语法，看不出这个。
@@ -3721,7 +3721,7 @@ def main():
               rp_config.WRITING_BOUNDS["summary_chars"][0] <= _lim["summary"]
               <= rp_config.WRITING_BOUNDS["summary_chars"][1], str(_lim["summary"]))
 
-    # 95. busy 要能被读到：界面刷新后靠它分辨"还在写"还是"没答上"
+    # 92. busy 要能被读到：界面刷新后靠它分辨"还在写"还是"没答上"
     _bs = client.post("/api/sessions", json={}).get_json()
     _bsid = _bs["id"]
     check("平时 busy 是假", client.get("/api/sessions/" + _bsid).get_json().get("busy") is False)
@@ -3734,7 +3734,7 @@ def main():
     check("busy 不落盘", "busy" not in (rp_storage.load_session(_bsid) or {}))
     client.delete("/api/sessions/" + _bsid)
 
-    # 96. 封面：路径靠 BASE_DIR 推、可撤销、拒绝路径穿越
+    # 93. 封面：路径靠 BASE_DIR 推、可撤销、拒绝路径穿越
     from rp import covers as _cov
     check("封面目录在数据目录下", _cov.COVERS_DIR.startswith(rp_config.DATA_DIR))
     # "算出来的"就是：它必须等于 DATA_DIR 拼 covers。写死盘符的话，
@@ -3766,7 +3766,7 @@ def main():
     check("提示词不会拼出句号加顿号", "。、" not in _pp)
     check("封面总长有上限", len(_pp) < 320, str(len(_pp)))
 
-    # 97. 生图不能阻塞请求：开一张图要几十秒，路由里等它就是超时
+    # 94. 生图不能阻塞请求：开一张图要几十秒，路由里等它就是超时
     check("封面生图有后台任务入口", hasattr(rp_covers, "start_job"))
     check("封面进度可查", hasattr(rp_covers, "job_of"))
     check("未知任务返回 None", rp_covers.job_of("no-such-story") is None)
@@ -3792,7 +3792,7 @@ def main():
         else:
             os.environ["LT_COVER_TIMEOUT"] = _cover_timeout_env
 
-    # 98. 删故事要连带删它的封面，否则 covers 里全是孤儿图
+    # 95. 删故事要连带删它的封面，否则 covers 里全是孤儿图
     _ds = rp_stories.new_story("删图测试")
     rp_stories.save_story(_ds)
     _dn1, _dn2 = "zz_chk_live.jpg", "zz_chk_hist.jpg"
@@ -3825,7 +3825,7 @@ def main():
     check("不存在的封面当没封面", rp_stories._live_cover("nope.jpg") == "")
     check("真存在的封面照旧返回", rp_stories._live_cover(_dn1) == "")
 
-    # 99. 缩略图要真的是另一张小图，不能拿原图当缩略图
+    # 96. 缩略图要真的是另一张小图，不能拿原图当缩略图
     check("缩略图目录在封面目录下", _cov.THUMBS_DIR.startswith(_cov.COVERS_DIR))
     check("缩略图尺寸不超过屏幕需求的三倍", _cov.THUMB_SIZE <= 200, str(_cov.THUMB_SIZE))
     _tn = "zz_thumb_src.png"
@@ -3858,7 +3858,7 @@ def main():
         _cov.drop(_tn)
         check("删原图连带删缩略图", not _cov.is_thumb(_th) and not _cov.exists(_tn))
 
-    # 100. 封面管理：列出来、选回去、删得掉
+    # 97. 封面管理：列出来、选回去、删得掉
     _ms = rp_stories.new_story("管理测试")
     rp_stories.save_story(_ms)
     _mn = ["zz_m1.jpg", "zz_m2.jpg", "zz_m3.jpg"]
@@ -3877,7 +3877,7 @@ def main():
     check("删掉当前就顶上一张", _ms["cover"] == _mn[2], _ms["cover"])
     rp_stories.delete_story(_ms["id"])
 
-    # 101. 一次生成只能落一份图：ComfyUI 写在哪就用哪张，不再拄一份
+    # 98. 一次生成只能落一份图：ComfyUI 写在哪就用哪张，不再拄一份
     check("生图文件前缀已固定", isinstance(_cov.SAVE_PREFIX, str) and _cov.SAVE_PREFIX)
     class _StopWorkflow(Exception):
         pass
@@ -3910,7 +3910,7 @@ def main():
     os.unlink(_pp)
     check("真没图时不乱拿", _cov._written({"filename": "nope.jpg"}) is None)
 
-    # 95. 健康检查里「静默丢数据」那一批的回归。
+    # 99. 健康检查里「静默丢数据」那一批的回归。
     # 这几条的共同点是出错时一句话都不说，所以断言要盯行为，不能只 grep 源码。
     import threading as _th
     from rp import speech as _sp
@@ -4005,7 +4005,7 @@ def main():
     _ui95 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("朗读失败会告诉用户", "ttsWarned" in _ui95)
 
-    # 96. 剩下那批 P2 的回归。同样的规矩：认行为，别只 grep 源码。
+    # 100. 剩下那批 P2 的回归。同样的规矩：认行为，别只 grep 源码。
 
     # 生图任务不能卡在 running：收尾一步抛异常也得把状态改掉
     # 真跑一遍：让最后那步写盘抛异常，状态必须变成 error，不能停在 running
@@ -4102,7 +4102,7 @@ def main():
     check("自检的日志写在临时目录里",
           os.path.abspath(_log_dir).startswith(os.path.abspath(TMP_DIR)), _log_dir)
 
-    # 97. 版本号不许漂。这版我自己就先改了 CHANGELOG 后改 VERSION，靠人记不住。
+    # 101. 版本号不许漂。这版我自己就先改了 CHANGELOG 后改 VERSION，靠人记不住。
     _root97 = ROOT
     _ver97 = rp_config.VERSION
     _readme97 = (_root97 / "README.md").read_text(encoding="utf-8")
@@ -4120,11 +4120,11 @@ def main():
 
 
 
-    # 127. 表格没渲染出来时，保存不能把已有价格清空——读到空就保留原样。
+    # 102. 表格没渲染出来时，保存不能把已有价格清空——读到空就保留原样。
     _mjs127 = (ROOT / 'static' / 'js' / 'main.js').read_text(encoding='utf-8')
     check('空表不覆盖已有单价', '(!nextPrices && prevPrices) ? prevPrices : nextPrices' in _mjs127)
 
-    # 126. 设置面板按用途分节：文本模型、生图、语音各是一块，别全塞进
+    # 103. 设置面板按用途分节：文本模型、生图、语音各是一块，别全塞进
     # 一个折叠方块里；单价表跟着「谁在计费」走，放在文本模型那一节。
     _html126 = (ROOT / 'templates' / 'index.html').read_text(encoding='utf-8')
     _model126 = _html126.index('data-sec="model"')
@@ -4133,19 +4133,19 @@ def main():
     check('生图和语音各占一节', _model126 < _image126 < _speech126)
     check('单价表在文本模型节里', _model126 < _html126.index('prices-table') < _image126)
     check('写作节里不再有单价表', _html126.index('data-sec="writing"') > _image126)
-    # 128. 单价表插在云端下面，可保存按钮原来在上面——挪完表格得把按钮
+    # 104. 单价表插在云端下面，可保存按钮原来在上面——挪完表格得把按钮
     # 也带下去，不然整节最底下没有保存入口，用户只能看见表格点不了保存。
     _pAt = _html126.index('prices-table')
     _sAt = _html126.index('data-save="model"')
     check('保存模型设置的按钮在单价表之后', _sAt > _pAt)
     check('保存按钮没跑到生图节去', _sAt < _image126)
-    # 129. 这节管的是「怎么接」，不是「模型在哪跑」：下拉里第一项就是
+    # 105. 这节管的是「怎么接」，不是「模型在哪跑」：下拉里第一项就是
     # 本地 Ollama，叫「云端模型」名不副实。
     check('接口小节改了名', '接口（OpenAI 兼容）' in _html126)
     check('不再叫云端模型', '云端模型（可选）' not in _html126)
     check('说明写清了不是模型在哪跑', '怎么接模型' in _html126)
 
-    # 125. 称呼也是同一个人：「沈如珠」的设定写着「是{主角}的小姨」，
+    # 106. 称呼也是同一个人：「沈如珠」的设定写着「是{主角}的小姨」，
     # 正文里一声「小姨」不该单开一张卡。
     _c125 = [{'name': '沈如珠', 'role': '33岁，是{主角}的小姨。', 'state': ''},
              {'name': '沈双柠', 'role': '14岁，是{主角}的表妹。', 'state': '小姨在背后推她'},
@@ -4162,7 +4162,7 @@ def main():
     check('多个人都对得上时不合并',
           rp_characters.same_person('太太', ['林太太', '秦太太'], None) == '')
 
-    # 124. 正文里写简称（「双柠」）不能给同一个人再建一张卡。
+    # 107. 正文里写简称（「双柠」）不能给同一个人再建一张卡。
     # 判据是子串包含，但对上多个人时不合并——并错比多一张卡更糟。
     check('简称归到全名', rp_characters.same_person('双柠', ['沈双柠']) == '沈双柠')
     check('毫不相干的不乱并', rp_characters.same_person('小姨', ['沈如珠']) == '')
@@ -4183,7 +4183,7 @@ def main():
     _p124 = _t124(['谭谈', '沈双柠', '双柠'], [{'name': '沈双柠', 'state': ''}])
     check('present 里的简称被归一成全名', '沈双柠' in _p124 and '双柠' not in _p124, str(_p124))
 
-    # 123. 状态更新挪到后台：正文一完就发 done，算完留个记号给前端来取。
+    # 108. 状态更新挪到后台：正文一完就发 done，算完留个记号给前端来取。
     # 计算期间绝不能持会话锁——模型请求几秒起步，持锁会把这一局的 GET 全堵住。
     _chat123 = (ROOT / 'static' / 'js' / 'chat.js').read_text(encoding='utf-8')
     _bg_sid = client.post("/api/sessions", json={}).get_json()["id"]
@@ -4258,7 +4258,7 @@ def main():
           str((rp_storage.load_session(_bg_sid) or {}).get("states_done")))
     check('前端按记号判断算没算完', 'states_done' in _chat123 and 'waitStates' in _chat123)
 
-    # 122. 状态键按对话共享：一张卡写了键，同对话别的角色按它记；
+    # 109. 状态键按对话共享：一张卡写了键，同对话别的角色按它记；
     # 整套都没键就不产键值对；换个对话就是另一套。用假模型跑真函数。
     def _t122(chars, reply):
         _s = {'id': 't122', 'characters': chars,
@@ -4301,7 +4301,7 @@ def main():
     check("币种符号由后端给",
           client.get("/api/config").get_json().get("currency_sign", {}).get("CNY"))
 
-    # 98. 备份往返。这是唯一的数据恢复路径，之前一条断言都没有。
+    # 110. 备份往返。这是唯一的数据恢复路径，之前一条断言都没有。
     _bkid = rp_storage.new_session("备份往返")["id"]
     _bk = rp_storage.new_session("备份往返")
     _bk["id"] = _bkid
@@ -4361,7 +4361,7 @@ def main():
             os.remove(_evil_out)
     check("还原不会写出数据目录", not _evil_written)
 
-    # 99. 设定快照回滚要把角色卡还原，同时不能抹掉聊出来的 state/history。
+    # 111. 设定快照回滚要把角色卡还原，同时不能抹掉聊出来的 state/history。
     # 这条是补漏：RUNTIME_KEYS 曾经整个排掉 characters，角色卡回滚全失效，
     # 而当时那条断言只查 messages，所以一直是绿的。
     _cs = rp_storage.new_session("角色卡")
@@ -4393,7 +4393,7 @@ def main():
     check("回滚设定不吞聊天记录", len(_back.get("messages") or []) == 1,
           str(len(_back.get("messages") or [])))
 
-    # 100. GET 不该把设置写盘失败的标记读走——原来先读先清再判断，前端冷启动
+    # 112. GET 不该把设置写盘失败的标记读走——原来先读先清再判断，前端冷启动
     # 并发发的 /api/sessions 会把它吃干净，那个失败的写请求照样返回 200。
     rp_config._persist_error = "假装失败"
     client.get("/api/sessions")
@@ -4428,7 +4428,7 @@ def main():
             if os.path.isfile(_p):
                 os.remove(_p)
 
-    # 101. 工作流出厂默认要能兜底：主文件和 .bak 都是运行时产物，不进版本库
+    # 113. 工作流出厂默认要能兜底：主文件和 .bak 都是运行时产物，不进版本库
     check("工作流出厂默认在版本库里", os.path.isfile(rp_covers.WORKFLOW_DEFAULT
                                               and rp_covers.WORKFLOW_DEFAULT))
     _saved_wf = rp_covers.WORKFLOW_PATH
@@ -4444,7 +4444,7 @@ def main():
         for _p in _hold:
             os.rename(_p + ".hold99", _p)
 
-    # 102. 会话文件被搬走时不许清快照目录：那是删真东西，还留不下痕迹
+    # 114. 会话文件被搬走时不许清快照目录：那是删真东西，还留不下痕迹
     _orphan99 = os.path.join(rp_config.DATA_DIR, "snapshots", "ffff0000ffff")
     os.makedirs(_orphan99, exist_ok=True)
     _moved99 = []
@@ -4462,7 +4462,7 @@ def main():
             os.rename(os.path.join(TMP_DIR, _f + ".hold99"),
                       os.path.join(rp_config.DATA_DIR, _f))
 
-    # 103. 同一秒里连打两次备份不能互相覆盖。时间戳只到秒，撞名时第二份
+    # 115. 同一秒里连打两次备份不能互相覆盖。时间戳只到秒，撞名时第二份
     # 会把第一份截断重写——用户以为存了两份，实际只有一份。
     import rp.backup as _bk103
     # 不能等真实时钟自己走到同一秒：跨秒时这条只测到普通命名，撞名分支一次都
@@ -4486,7 +4486,7 @@ def main():
           _b1["name"] != _b2["name"] and _b2["name"].endswith("-2.zip"),
           "%s / %s" % (_b1["name"], _b2["name"]))
 
-    # 104. 还原时内部会打一张 before-restore 底，如果撞上正在读的那个包，
+    # 116. 还原时内部会打一张 before-restore 底，如果撞上正在读的那个包，
     # ZipFile(..., "w") 会把句柄下的文件换掉，后面 read 抛 BadZipFile。
     # 这条以前每五次才红一次，因为只有恰好落在同一秒才触发。
     _real_clock104 = _bk103.time
@@ -4517,7 +4517,7 @@ def main():
                if not _zf104.is_zipfile(_bk103.path_of(x["name"]) or "")]
     check("备份包里没有半截的", not _bad104, str(_bad104[:3]))
 
-    # 105. keep 调到 1 时，还原不能把自己要用的那个包裁掉。create() 末尾会
+    # 117. keep 调到 1 时，还原不能把自己要用的那个包裁掉。create() 末尾会
     # 按份数裁剪，而还原第一步就打一张 before-restore 的底——旧包正好被裁。
     # 顺序调整（先留底后开包）之后这条才显性化：以前文件被句柄开着删不掉，
     # Windows 上侥幸能读；现在删得掉，ZipFile 就找不到文件。
@@ -4553,7 +4553,7 @@ def main():
     finally:
         _bk103.config.backup_conf = _conf105
 
-    # 106. 同名包靠序号区分，_seq 必须真解析出数字。正则写错时（\d 写成 d）
+    # 118. 同名包靠序号区分，_seq 必须真解析出数字。正则写错时（\d 写成 d）
     # 恒返回 1，排序静默退化成只按秒级 mtime。
     check("序号能从包名解析出来",
           _bk103._seq("lt-data-x-probe-3.zip") == 3
@@ -4566,7 +4566,7 @@ def main():
           _k106("lt-data-20260101-000000-probe-9.zip")
           > _k106("lt-data-20260101-000000-probe-2.zip"))
 
-    # 107. 生成中途被喊停：要立刻断掉上游。以前只在前端 abort，后端照旧把
+    # 119. 生成中途被喊停：要立刻断掉上游。以前只在前端 abort，后端照旧把
     # 整段读完——busy 一直挂着（刷新就显示「在后台生成」），读完还把完整一段
     # 当半截存下来，用户点了停止反而多出一整轮。
     import rp.llm as _llm107
@@ -4652,7 +4652,7 @@ def main():
         _api107.completion_events = _orig_ce107
         _llm107.model_call = _orig_call107
 
-    # 108. 半截存下来要和正常提交一个形状：正文里不能留下 【旁白】 这种标记，
+    # 120. 半截存下来要和正常提交一个形状：正文里不能留下 【旁白】 这种标记，
     # 否则续写时它会被当成上一轮的台词喂回模型。
     _s108 = rp_storage.new_session('半截形状')
     _s108['ai_role'] = '林薇'
@@ -4668,7 +4668,7 @@ def main():
     check('半截的旁白解析出来了', bool(_m108.get('narrator')),
           repr((_m108.get('narrator') or '')[:20]))
 
-    # 109. 写作风格：选了就进提示词，留空就一个字都不加。
+    # 121. 写作风格：选了就进提示词，留空就一个字都不加。
     # 风格是「怎么写」的大前提，位置得在语言之后、人设和背景之前，
     # 排到后面会被具体情节的要求盖过去。
     import rp.prompts as _pm109
@@ -4735,7 +4735,7 @@ def main():
     finally:
         rp_config.save_writing({'style': _old_style109}, persist=False)
 
-    # 110. 状态格就是用户给某个角色写的那组键值对：键从卡上认出来，提示词按人列，
+    # 122. 状态格就是用户给某个角色写的那组键值对：键从卡上认出来，提示词按人列，
     # 一句话的「变化」不许把整组盖掉。以前只能在全局填一份，男女被迫套同一个模板。
     _st110 = chr(10).join(['［当前好感度：75/100］', '［当前性欲值：30/100］', '［子宫状态：未开发］'])
     _s110 = {'user_name': '谭谈', 'user_state': '内心想法：想留下她',
@@ -4770,7 +4770,7 @@ def main():
     check('主角状态在会话可存字段里', 'user_state' in rp_storage.TEXT_FIELDS)
     check('主角状态在故事继承字段里', 'user_state' in rp_stories.STORY_FIELDS)
 
-    # 112. 字号只有三档，且都挂在根字号上。写死的 px 会绕过设置里的缩放，
+    # 123. 字号只有三档，且都挂在根字号上。写死的 px 会绕过设置里的缩放，
     # 散落的七八种 rem 会让同一屏出现肉眼可见的层级混乱。
     _css112 = (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
     check('三档字号变量都在',
@@ -4789,7 +4789,7 @@ def main():
           all(('value="%s"' % k) in _html112 for k in ('sm', 'md', 'lg'))
           and 'value="xl"' not in _html112)
 
-    # 113. 事实账本删掉之后，上下文面板那份快照必须跟着变——
+    # 124. 事实账本删掉之后，上下文面板那份快照必须跟着变——
     # 不重算的话面板还显示删掉的那条，用户以为没删掉。
     # 真正发给模型的是每次现算的，所以这条只关面板，但面板骗人一样要修。
     _s113 = {'id': 'x', 'turn': 7, 'user_name': '谭谈',
@@ -4804,7 +4804,7 @@ def main():
     check('删完重算后快照里没有那条',
           '要被删掉的事实乙' not in _sys113b and '存在的事实甲' in _sys113b, _sys113b[-80:])
 
-    # 114. 状态更新走纯文本协议。以前让模型在 JSON 里塞整组状态，
+    # 125. 状态更新走纯文本协议。以前让模型在 JSON 里塞整组状态，
     # 它会把十几行写进字符串、中途又改成对象数组，整段不是合法 JSON，
     # 内容全对却一条读不出来。纯文本它写得稳。
     _raw114 = chr(10).join([
@@ -4826,7 +4826,7 @@ def main():
           rp_characters.parse_state_reply('Scene: place=rooftop|present=Tan,Sun|away=')[0].get('place')
           == 'rooftop')
 
-    # 115. 状态键以角色卡为准：模型偶尔自己加一行，弹窗里会凭空多出来、
+    # 126. 状态键以角色卡为准：模型偶尔自己加一行，弹窗里会凭空多出来、
     # 下次又对不上；漏填的格子则要用原值兜住，别整块被削。
     _orig115 = rp_characters.model_text
     def _fake115(messages, temperature=0.8, **kw):
@@ -4856,7 +4856,7 @@ def main():
 
 
 
-    # 121. 重发要能退回那一轮自动建的角色。快照里得存名单；rewind 要先用
+    # 127. 重发要能退回那一轮自动建的角色。快照里得存名单；rewind 要先用
     # 被删掉那条回复身上的 snap——重发最后一条时剩下的全是用户消息，没有 snap。
     _snap_row = {"characters": [{"name": "甲", "state": "站着"},
                                 {"name": "乙", "state": "进门"}],
@@ -4885,7 +4885,7 @@ def main():
           [c.get("name") for c in _rw_names.get("characters") or []] == ["甲"],
           str(_rw_names.get("characters")))
 
-    # 120. 模型在「键：值」的格式里只会照抄已知角色，新人物一次都没主动写过。
+    # 128. 模型在「键：值」的格式里只会照抄已知角色，新人物一次都没主动写过。
     # 所以有候选名时再单独问一句「正文里被写到的人是谁」，差集在本地做。
     # 注意问法：问成「不在名单里的人是谁」它会答「无」——它认为新名字就是名单里那个。
     _t120 = {"id": "t120", "characters": [{"name": "甲", "state": ""}],
@@ -4921,7 +4921,7 @@ def main():
     check('没有候选时不多问一次', len(_t120b_calls) == 1,
           str(len(_t120b_calls)))
 
-    # 119. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
+    # 129. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
     # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
     _adopt_orig_refresh = rp_api.refresh_states
     _adopt_entered = threading.Event()
@@ -4960,7 +4960,7 @@ def main():
     check('后台刷新也补名单里的新角色', _adopt_bg_ok,
           str((rp_storage.load_session(_adopt_bg['id']) or {}).get('characters'))[:200])
 
-    # 118. vox 空转退出后，管道里残留着上一轮的回复行：ok 是 true，
+    # 130. vox 空转退出后，管道里残留着上一轮的回复行：ok 是 true，
     # out 却是上一轮那个已经删掉的临时文件，于是报「读不到合成出来的音频」。
     # 以前从不校验回包是不是自己这一轮的。
     _tts_stale = os.path.join(TMP_DIR, "vox-stale.wav")
@@ -5014,7 +5014,7 @@ def main():
           and _tts_requests[1].get("out", "").endswith(".wav"),
           str([r.get("out") for r in _tts_requests]))
 
-    # 117. 「关闭思考」必须真的把字段发出去。省略不是关闭——省略只是用服务端默认，
+    # 131. 「关闭思考」必须真的把字段发出去。省略不是关闭——省略只是用服务端默认，
     # 而服务端默认通常开着。实测 ollama 的 OpenAI 层只认 reasoning_effort=none，
     # 顶层 think=false 走 /v1 时不生效（四连发思考长度 302/174/199/286）。
     import rp.llm as _llm117
@@ -5041,7 +5041,7 @@ def main():
     finally:
         _llm117.requests.post = _orig117
 
-    # 116. 角色卡里的介绍框和状态框要一样高：同字号、同行数。
+    # 132. 角色卡里的介绍框和状态框要一样高：同字号、同行数。
     # 以前状态框单独缩成小字号，五行也比介绍框矮一截，两栏看着参差。
     _ui116 = (ROOT / 'static' / 'js' / 'ui.js').read_text(encoding='utf-8')
     check('角色介绍框和状态框都按五行',
@@ -5064,7 +5064,7 @@ def main():
           and '不要复述角色说过的话' in rp_prompts.status_prompt(
               {'characters': [{'name': '甲', 'state': '好感度：1/100'}]}))
 
-    # 111. 格子是按人分的：一人一行，主角也有自己那一份。
+    # 133. 格子是按人分的：一人一行，主角也有自己那一份。
     # 混成全场一行就没法说清「谁的好感度」，这条压住那个退化。
     _t111 = ('她抬头看你。' + chr(10) + '[[地点：天台|时间：下午]]' + chr(10)
              + '[[孙雨晴|好感度：75/100|子宫状态：未开发]]' + chr(10)
@@ -5083,7 +5083,7 @@ def main():
     check('提示词点名主角也要写', '主角也要写' in _p111 and '谭谈' in _p111)
     check('提示词要求每人一行', '单独占一行' in _p111)
 
-    # 112. 话痨值：0~100，默认 50；不改变老数据，也不改变默认角色的提示词。
+    # 134. 话痨值：0~100，默认 50；不改变老数据，也不改变默认角色的提示词。
     rp_config.save_memory({"enabled": False}, persist=False)
     check("话痨值空值默认 50", rp_characters.talkativeness_of(None) == 50
           and rp_characters.talkativeness_of("") == 50)
@@ -5128,7 +5128,7 @@ def main():
     check("角色卡上能改话痨值", "cc-talk" in _ui_talk and "话痨值" in _ui_talk
           and "mem-enabled" in _html_talk and "data-save=\"memory\"" in _html_talk)
 
-    # 113. 长期记忆：离线用假嵌入验证「建索引 -> 检索 -> 进提示词 -> 关掉即消失」。
+    # 135. 长期记忆：离线用假嵌入验证「建索引 -> 检索 -> 进提示词 -> 关掉即消失」。
     _mem_before = rp_config.memory_conf()
     _mem_api = client.post("/api/memory", json={"enabled": True, "model": "test-embed",
                                                     "top_k": 99})
@@ -5194,7 +5194,7 @@ def main():
     rp_memory.reset_failure()
     rp_config.save_memory(_mem_before, persist=True)
 
-    # 130. 长期记忆的缓存、后台建索引与索引版本
+    # 136. 长期记忆的缓存、后台建索引与索引版本
     _mc_before = rp_config.memory_conf()
     rp_config.save_memory({"enabled": True, "model": "test-embed", "top_k": 3},
                            persist=False)
