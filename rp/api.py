@@ -835,40 +835,36 @@ def api_delete_story(story_sid):
     return jsonify({"ok": delete_story(story_sid)})
 
 # ============================== 备份 ==============================
-def session_to_markdown(sess):
-    """把一局对话排成可读的 Markdown：状态块当引用，账本当附录。
-
-    这是给人的版本，不是给程序还原用的——备份 zip 那份才是。
-    """
-    lines = ["# %s" % (sess.get("title") or "未命名故事"), ""]
+def _markdown_meta(sess, chars):
     meta = []
     if sess.get("user_name"):
         meta.append("我 = %s" % sess["user_name"])
-    chars = sess.get("characters") or []
     if chars:
         meta.append("角色 = %s" % "、".join(c.get("name") or "?" for c in chars))
     if sess.get("turn"):
         meta.append("%s 轮" % sess["turn"])
     if meta:
-        lines += ["*%s*" % " · ".join(meta), ""]
+        return ["*%s*" % " · ".join(meta), ""]
+    return []
 
-    if chars:
-        lines += ["## 角色", ""]
-        for c in chars:
-            head = "- **%s**" % (c.get("name") or "?")
-            if c.get("scene"):
-                head += "（%s）" % c["scene"]
-            lines.append(head)
-            if c.get("role"):
-                lines.append("  %s" % c["role"].replace("\n", " ").strip())
-            if c.get("state"):
-                lines.append("  状态：%s" % c["state"])
-        lines.append("")
 
-    if sess.get("world"):
-        lines += ["## 背景", "", sess["world"].strip(), ""]
+def _markdown_characters(chars):
+    lines = ["## 角色", ""]
+    for c in chars:
+        head = "- **%s**" % (c.get("name") or "?")
+        if c.get("scene"):
+            head += "（%s）" % c["scene"]
+        lines.append(head)
+        if c.get("role"):
+            lines.append("  %s" % c["role"].replace("\n", " ").strip())
+        if c.get("state"):
+            lines.append("  状态：%s" % c["state"])
+    lines.append("")
+    return lines
 
-    lines += ["## 正文", ""]
+
+def _markdown_messages(sess):
+    lines = []
     for m in sess.get("messages") or []:
         content = (m.get("content") or "").strip()
         narrator = (m.get("narrator") or "").strip()
@@ -892,29 +888,61 @@ def session_to_markdown(sess):
                 lines += [content, ""]
         if m.get("partial"):
             lines += ["> （这条是停止后保留的草稿）", ""]
+    return lines
+
+
+def _markdown_status(status):
+    lines = ["## 结尾时的状态", ""]
+    for key, label in (("location", "场景"), ("time", "时间"),
+                       ("present", "在场"), ("away", "离场"),
+                       ("goal", "目标"), ("items", "物品"), ("relations", "关系")):
+        value = status.get(key)
+        if not value:
+            continue
+        if isinstance(value, list):
+            value = "、".join(str(v) for v in value)
+        lines.append("- %s：%s" % (label, value))
+    lines.append("")
+    return lines
+
+
+def _markdown_facts(facts):
+    lines = ["## 事实账本", ""]
+    for f in facts:
+        text = f.get("fact") if isinstance(f, dict) else str(f)
+        if text:
+            lines.append("- %s" % text)
+    lines.append("")
+    return lines
+
+
+def session_to_markdown(sess):
+    """把一局对话排成可读的 Markdown：状态块当引用，账本当附录。
+
+    这是给人的版本，不是给程序还原用的——备份 zip 那份才是。
+    """
+    lines = ["# %s" % (sess.get("title") or "未命名故事"), ""]
+    chars = sess.get("characters") or []
+    meta = _markdown_meta(sess, chars)
+    if meta:
+        lines += meta
+
+    if chars:
+        lines += _markdown_characters(chars)
+
+    if sess.get("world"):
+        lines += ["## 背景", "", sess["world"].strip(), ""]
+
+    lines += ["## 正文", ""]
+    lines += _markdown_messages(sess)
 
     status = sess.get("status") or {}
     if status:
-        lines += ["## 结尾时的状态", ""]
-        for key, label in (("location", "场景"), ("time", "时间"),
-                           ("present", "在场"), ("away", "离场"),
-                           ("goal", "目标"), ("items", "物品"), ("relations", "关系")):
-            value = status.get(key)
-            if not value:
-                continue
-            if isinstance(value, list):
-                value = "、".join(str(v) for v in value)
-            lines.append("- %s：%s" % (label, value))
-        lines.append("")
+        lines += _markdown_status(status)
 
     facts = sess.get("facts") or []
     if facts:
-        lines += ["## 事实账本", ""]
-        for f in facts:
-            text = f.get("fact") if isinstance(f, dict) else str(f)
-            if text:
-                lines.append("- %s" % text)
-        lines.append("")
+        lines += _markdown_facts(facts)
 
     if sess.get("summary"):
         lines += ["## 前情提要", "", sess["summary"].strip(), ""]
@@ -1941,6 +1969,110 @@ def api_compress_session(sid):
         "context": context_info(sess),
     })
 
+def _enhance_state(characters, name):
+    ai_state = ""
+    for c in characters:
+        if not isinstance(c, dict):
+            continue
+        cname = str(c.get("name") or "").strip()
+        if name and cname != name:
+            continue
+        ai_state = str(c.get("state") or "").strip()
+        if ai_state:
+            break
+    return ai_state
+
+
+def _enhance_validate(is_name, min_len, parsed):
+    def validate(text):
+        body = strip_thinking(text or "").strip()
+        if is_name:
+            body = body.strip('"“”「」『』').splitlines()[0].strip() if body else ""
+            # 模型常写成「名字：林晚」，前缀不是名字本身
+            body = re.sub(r"^(?:名字|姓名|角色名|名字是|姓名是)\s*[：:]\s*", "", body)
+            body = body.strip('"“”「」『』').strip()[:8]
+        if len(body) < min_len:
+            return "内容太短（%d 字）" % len(body)
+        if not is_name and (any(m in body for m in _THINK_HARD)
+                            or sum(1 for m in _THINK_SOFT if m in body) >= 2):
+            return "写了分析过程，只要正文"
+        parsed["text"] = body
+        return None
+    return validate
+
+
+def _enhance_payload(field, name, text, parsed, user_role, world, characters):
+    is_name = field in ("user_name", "ai_name")
+    if not is_name:
+        text = clean_generated(text)
+    if not text:
+        return None
+    if not is_name:
+        # 原文硬保护：用户写的那句必须还在
+        keep = user_role if field == "user_role" else world if field == "world" else ""
+        if field == "character" and name:
+            keep = next((str(c.get("role") or "") for c in characters
+                         if str(c.get("name") or "").strip() == name), "")
+        if keep:
+            text = ensure_original_kept(keep, text)
+    cast_names = []
+    if field in ("world", "opening"):
+        # 名单行是给代码看的，剥掉再存正文
+        text, cast_names = split_cast_line(text)
+    payload = {"field": field, "name": name, "text": text,
+               "attempts": parsed.get("attempts", 1)}
+    if field == "cast":
+        # 名单直接解析成结构，前端拿去并入角色表
+        payload["cast"] = parse_cast(text)
+    elif cast_names:
+        payload["cast"] = [{"name": n, "role": ""} for n in cast_names]
+    if field == "lore_batch":
+        payload["lore"] = parse_lore_batch(text)
+    return payload
+
+
+def _enhance_generate(prompt, parsed, validate, field, name, user_role,
+                      world, characters):
+    for ev in completion_events(
+        [{"role": "user", "content": prompt}],
+        # 设定整理要贴着用户原话走，温度压住发散
+        base_temp=0.45,
+        max_attempts=MAX_ENHANCE_ATTEMPTS,
+        # 800 装不下「思考 + 正文」：推理模型的思考先花掉预算，正文就空了。
+        # 最长一类是世界观 866 字，正文约 1000 token，留够思考的余量
+        extra={"max_tokens": 8000},
+        validate=validate,
+        with_reasoning=True,
+        # deepseek 不认 none，传了等于没传，推理关不掉，只能压低档位：
+        # 思考短一点，剩下的预算才够写正文
+        reasoning="low",
+    ):
+        if ev["type"] == "final":
+            parsed["attempts"] = ev["attempts"]
+            break
+        if ev["type"] == "error":
+            yield sse({
+                "type": "error",
+                "message": ev["message"] + "。这一项可以单独重试。",
+                "raw": ev.get("raw") or "",
+            })
+            return
+        yield sse(ev)
+
+    text = parsed.get("text") or ""
+    payload = _enhance_payload(field, name, text, parsed, user_role, world, characters)
+    if payload is None:
+        yield sse({"type": "error", "message": "这一项没生成出内容，请重试。"})
+        return
+    yield sse({
+        "type": "result",
+        "field": field,
+        "name": name,
+        "attempts": parsed.get("attempts", 1),
+        "data": payload,
+    })
+
+
 @app.post("/api/enhance")
 def api_enhance():
     """一次只生成一个字段：输出短、失败只重试这一项。"""
@@ -1973,16 +2105,7 @@ def api_enhance():
         return jsonify({"error": "先写一点初始想法，比如身份或场景"}), 400
 
     # 当前这个角色已经推进到的状态也要一并给模型看
-    ai_state = ""
-    for c in characters:
-        if not isinstance(c, dict):
-            continue
-        cname = str(c.get("name") or "").strip()
-        if name and cname != name:
-            continue
-        ai_state = str(c.get("state") or "").strip()
-        if ai_state:
-            break
+    ai_state = _enhance_state(characters, name)
 
     prompt = build_field_prompt(
         field, name=name, user_name=user_name, ai_name=ai_name, user_role=user_role,
@@ -1993,87 +2116,10 @@ def api_enhance():
     is_name = field in ("user_name", "ai_name")
     min_len = 1 if is_name else (3 if field in ("cast", "lore_batch") else 40)
     parsed = {}
-
-    def validate(text):
-        body = strip_thinking(text or "").strip()
-        if is_name:
-            body = body.strip('"“”「」『』').splitlines()[0].strip() if body else ""
-            # 模型常写成「名字：林晚」，前缀不是名字本身
-            body = re.sub(r"^(?:名字|姓名|角色名|名字是|姓名是)\s*[：:]\s*", "", body)
-            body = body.strip('"“”「」『』').strip()[:8]
-        if len(body) < min_len:
-            return "内容太短（%d 字）" % len(body)
-        if not is_name and (any(m in body for m in _THINK_HARD)
-                            or sum(1 for m in _THINK_SOFT if m in body) >= 2):
-            return "写了分析过程，只要正文"
-        parsed["text"] = body
-        return None
-
-    def generate():
-        for ev in completion_events(
-            [{"role": "user", "content": prompt}],
-            # 设定整理要贴着用户原话走，温度压住发散
-            base_temp=0.45,
-            max_attempts=MAX_ENHANCE_ATTEMPTS,
-            # 800 装不下「思考 + 正文」：推理模型的思考先花掉预算，正文就空了。
-            # 最长一类是世界观 866 字，正文约 1000 token，留够思考的余量
-            extra={"max_tokens": 8000},
-            validate=validate,
-            with_reasoning=True,
-            # deepseek 不认 none，传了等于没传，推理关不掉，只能压低档位：
-            # 思考短一点，剩下的预算才够写正文
-            reasoning="low",
-        ):
-            if ev["type"] == "final":
-                parsed["attempts"] = ev["attempts"]
-                break
-            if ev["type"] == "error":
-                yield sse({
-                    "type": "error",
-                    "message": ev["message"] + "。这一项可以单独重试。",
-                    "raw": ev.get("raw") or "",
-                })
-                return
-            yield sse(ev)
-
-        text = parsed.get("text") or ""
-        if not is_name:
-            text = clean_generated(text)
-        if not text:
-            yield sse({"type": "error", "message": "这一项没生成出内容，请重试。"})
-            return
-        if not is_name:
-            # 原文硬保护：用户写的那句必须还在
-            keep = user_role if field == "user_role" else world if field == "world" else ""
-            if field == "character" and name:
-                keep = next((str(c.get("role") or "") for c in characters
-                             if str(c.get("name") or "").strip() == name), "")
-            if keep:
-                text = ensure_original_kept(keep, text)
-
-        cast_names = []
-        if field in ("world", "opening"):
-            # 名单行是给代码看的，剥掉再存正文
-            text, cast_names = split_cast_line(text)
-        payload = {"field": field, "name": name, "text": text,
-                   "attempts": parsed.get("attempts", 1)}
-        if field == "cast":
-            # 名单直接解析成结构，前端拿去并入角色表
-            payload["cast"] = parse_cast(text)
-        elif cast_names:
-            payload["cast"] = [{"name": n, "role": ""} for n in cast_names]
-        if field == "lore_batch":
-            payload["lore"] = parse_lore_batch(text)
-        yield sse({
-            "type": "result",
-            "field": field,
-            "name": name,
-            "attempts": parsed.get("attempts", 1),
-            "data": payload,
-        })
-
+    validate = _enhance_validate(is_name, min_len, parsed)
     return Response(
-        generate(),
+        _enhance_generate(prompt, parsed, validate, field, name, user_role,
+                          world, characters),
         mimetype="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -2285,34 +2331,7 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning="
     reasoning = (reasoning or "").strip()[:REASONING_MAX_CHARS]
     msgs = s2.setdefault("messages", [])
     if resume and msgs and msgs[-1].get("role") == "assistant":
-        tail = msgs[-1]
-        if use_rp:
-            tail["content"] = _join_text(tail.get("content") or "", turn["line"])
-            if turn["narrator"]:
-                tail["narrator"] = _join_text(tail.get("narrator") or "", turn["narrator"])
-            if turn.get("lines"):
-                merged = list(tail.get("lines") or [])
-                for line in turn["lines"]:
-                    if merged and merged[-1].get("speaker") == line.get("speaker"):
-                        merged[-1] = {"speaker": line["speaker"],
-                                      "text": _join_text(merged[-1].get("text") or "", line.get("text") or "")}
-                    else:
-                        merged.append(dict(line))
-                tail["lines"] = merged
-        else:
-            tail["narrator"] = _join_text(tail.get("narrator") or "", turn["narrator"])
-        tail.pop("partial", None)
-        if reasoning:
-            tail["reasoning"] = _join_text(tail.get("reasoning") or "", reasoning)
-        if turn.get("status"):
-            s2["status"] = merge_status(s2.get("status"), turn["status"])
-        merge_facts(s2, turn.get("facts"), s2.get("turn"))
-        # 对话里新长出来的词条只进这一局的世界书，不碰故事模板
-        for entry in turn.get("lore") or []:
-            add_lore(s2, entry, s2.get("turn"))
-        tail["snap"] = _state_snapshot(s2)      # 续写也得把现场刷新
-        save_session(s2)
-        return tail
+        return _resume_turn(s2, msgs[-1], turn, use_rp, reasoning)
     if use_rp:
         msg = {"role": "assistant", "content": turn["line"], "speaker": turn["speaker"]}
         if turn["narrator"]:
@@ -2325,11 +2344,7 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning="
     if reasoning:
         msg["reasoning"] = reasoning
     s2.setdefault("messages", []).append(msg)
-    if turn.get("status"):
-        s2["status"] = merge_status(s2.get("status"), turn["status"])
-    merge_facts(s2, turn.get("facts"), s2.get("turn"))
-    for entry in turn.get("lore") or []:
-        add_lore(s2, entry, s2.get("turn"))
+    _apply_turn_results(s2, turn)
     # 状态和角色当前情形都是增量更新的，光删消息它们还停在被撤销
     # 那一轮；每条回复存一份现场，重发时退到哪就恢复到哪。
     msg["snap"] = _state_snapshot(s2)
@@ -2360,6 +2375,41 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning="
     _adopt_listed_characters(s2)
     save_session(s2)
     return msg
+
+
+def _apply_turn_results(s2, turn):
+    if turn.get("status"):
+        s2["status"] = merge_status(s2.get("status"), turn["status"])
+    merge_facts(s2, turn.get("facts"), s2.get("turn"))
+    # 对话里新长出来的词条只进这一局的世界书，不碰故事模板
+    for entry in turn.get("lore") or []:
+        add_lore(s2, entry, s2.get("turn"))
+
+
+def _resume_turn(s2, tail, turn, use_rp, reasoning):
+    """把续写拼回上一条回复，并按这一截增量刷新现场。"""
+    if use_rp:
+        tail["content"] = _join_text(tail.get("content") or "", turn["line"])
+        if turn["narrator"]:
+            tail["narrator"] = _join_text(tail.get("narrator") or "", turn["narrator"])
+        if turn.get("lines"):
+            merged = list(tail.get("lines") or [])
+            for line in turn["lines"]:
+                if merged and merged[-1].get("speaker") == line.get("speaker"):
+                    merged[-1] = {"speaker": line["speaker"],
+                                  "text": _join_text(merged[-1].get("text") or "", line.get("text") or "")}
+                else:
+                    merged.append(dict(line))
+            tail["lines"] = merged
+    else:
+        tail["narrator"] = _join_text(tail.get("narrator") or "", turn["narrator"])
+    tail.pop("partial", None)
+    if reasoning:
+        tail["reasoning"] = _join_text(tail.get("reasoning") or "", reasoning)
+    _apply_turn_results(s2, turn)
+    tail["snap"] = _state_snapshot(s2)      # 续写也得把现场刷新
+    save_session(s2)
+    return tail
 
 def _start_states_refresh(sid, body, turn_no):
     """正文已经推给前端了，状态更新放到后台算，算完记一笔让前端来取。
@@ -2419,227 +2469,203 @@ def api_chat_stop():
     return jsonify({"ok": True, "busy": is_busy(sid)})
 
 
-@app.post("/api/chat")
-def api_chat():
-    data = request.get_json(silent=True) or {}
-    sid = data.get("session_id")
-    text = _str(data, "message")
-    is_retry = bool(data.get("retry"))
-    is_continue = bool(data.get("continue"))
-    is_swipe = bool(data.get("swipe"))
+def _chat_prepare(sess, text, is_retry, is_continue, is_swipe):
+    """会话锁内准备这一轮：换候选走影子会话，其余直接写用户消息。
 
-    if not text and not is_continue:
-        return jsonify({"error": "消息不能为空"}), 400
-    if not session_path(sid):
-        return jsonify({"error": "非法的会话 ID"}), 400
+    返回 (run_sess, resume_from, error)；error 非空表示请求不合法，调用方回 400。
+    """
+    # 不能用 sess.get("messages") or []：空列表是 falsy，
+    # 会返回临时列表，append 进去的第一条消息永远落不了盘
+    msgs = sess.setdefault("messages", [])
+    if not isinstance(msgs, list):
+        msgs = sess["messages"] = []
+    # 续写：不新增 user 消息，把已经写出的半截当成待接的上文
+    resume_from = ""
+    if is_continue and msgs and msgs[-1].get("role") == "assistant":
+        resume_from = (msgs[-1].get("content") or msgs[-1].get("narrator") or "").strip()
+    last_is_same_user = (
+        bool(msgs)
+        and msgs[-1].get("role") == "user"
+        and msgs[-1].get("content") == text
+    )
+    run_sess = sess
+    if is_swipe:
+        if is_continue:
+            return run_sess, resume_from, "换候选不能和续写一起用"
+        if (len(msgs) < 2
+                or not isinstance(msgs[-1], dict)
+                or msgs[-1].get("role") != "assistant"
+                or not any(isinstance(m, dict) and m.get("role") == "user"
+                           for m in msgs[:-1])):
+            return run_sess, resume_from, "只有最新一条 AI 回复才能换候选"
+        # 真实会话先不动：在影子会话上退掉旧回复和它写的状态。
+        # 生成期间旧回复仍留在界面上；失败了也不用把旧版找回来。
+        run_sess = json.loads(json.dumps(sess))
+        shadow_msgs = run_sess.get("messages") or []
+        prev_snap = _prev_snapshot(shadow_msgs, len(shadow_msgs) - 1)
+        _rewind_to(run_sess, len(shadow_msgs) - 1)
+        if prev_snap is not None:
+            _restore_snapshot(run_sess, prev_snap)
+    else:
+        if is_continue:
+            if not resume_from:
+                return run_sess, resume_from, "上一条不是没写完的回复，无从接起"
+        elif not (is_retry and last_is_same_user):
+            msgs.append({"role": "user", "content": text})
+        # 用户在这句里点了名要加人：直接建卡，不等模型写【新角色】
+        for _nm in parse_add_cast(text):
+            upsert_character(sess, {"name": _nm})
+        if sess.get("title") in ("", DEFAULT_TITLE, "新对话"):
+            sess["title"] = text[:16]
+        save_session(sess)
+    return run_sess, resume_from, ""
 
-    if not try_acquire_busy(sid):
-        return jsonify({"error": "上一条消息还在生成中，请稍候再试"}), 409
 
-    sess_mode = mode_of()
-    try:
-        with get_session_lock(sid):
-            sess = load_session(sid)
-            if not sess:
-                raise LookupError("会话不存在")
-            sess_mode = mode_for(sess)
-            # 不能用 sess.get("messages") or []：空列表是 falsy，
-            # 会返回临时列表，append 进去的第一条消息永远落不了盘
-            msgs = sess.setdefault("messages", [])
-            if not isinstance(msgs, list):
-                msgs = sess["messages"] = []
-            # 续写：不新增 user 消息，把已经写出的半截当成待接的上文
-            resume_from = ""
-            if is_continue and msgs and msgs[-1].get("role") == "assistant":
-                resume_from = (msgs[-1].get("content") or msgs[-1].get("narrator") or "").strip()
-            last_is_same_user = (
-                bool(msgs)
-                and msgs[-1].get("role") == "user"
-                and msgs[-1].get("content") == text
-            )
-            run_sess = sess
-            if is_swipe:
-                if is_continue:
-                    release_busy(sid)
-                    return jsonify({"error": "换候选不能和续写一起用"}), 400
-                if (len(msgs) < 2
-                        or not isinstance(msgs[-1], dict)
-                        or msgs[-1].get("role") != "assistant"
-                        or not any(isinstance(m, dict) and m.get("role") == "user"
-                                   for m in msgs[:-1])):
-                    release_busy(sid)
-                    return jsonify({"error": "只有最新一条 AI 回复才能换候选"}), 400
-                # 真实会话先不动：在影子会话上退掉旧回复和它写的状态。
-                # 生成期间旧回复仍留在界面上；失败了也不用把旧版找回来。
-                run_sess = json.loads(json.dumps(sess))
-                shadow_msgs = run_sess.get("messages") or []
-                prev_snap = _prev_snapshot(shadow_msgs, len(shadow_msgs) - 1)
-                _rewind_to(run_sess, len(shadow_msgs) - 1)
-                if prev_snap is not None:
-                    _restore_snapshot(run_sess, prev_snap)
-            else:
-                if is_continue:
-                    if not resume_from:
-                        release_busy(sid)
-                        return jsonify({"error": "上一条不是没写完的回复，无从接起"}), 400
-                elif not (is_retry and last_is_same_user):
-                    msgs.append({"role": "user", "content": text})
-                # 用户在这句里点了名要加人：直接建卡，不等模型写【新角色】
-                for _nm in parse_add_cast(text):
-                    upsert_character(sess, {"name": _nm})
-                if sess.get("title") in ("", DEFAULT_TITLE, "新对话"):
-                    sess["title"] = text[:16]
-                save_session(sess)
-            speaker = next_speaker(run_sess)      # 现在恒为空：一轮里在场角色各自发言
-            cast = [c["name"] for c in ensure_characters(run_sess)]
-            messages = build_messages(run_sess, speaker)
-            if resume_from:
-                messages.append({"role": "assistant", "content": resume_from})
-                messages.append({"role": "user", "content": (
-                    "上一条回复被截断了。从它停下的那个字接着写，"
-                    "不要重复已经写过的内容，不要重新开头，不要加任何说明。"),
-                })
-    except LookupError as exc:
-        release_busy(sid)
-        return jsonify({"error": str(exc)}), 404
-    except Exception as exc:
-        release_busy(sid)
-        app.logger.exception("追加用户消息失败：%s", exc)
-        # 异常串里带着路径和 JSON 结构，只进日志不进响应
-        metrics.note("session.save_fail", sid=sid, error=str(exc)[:300])
-        return jsonify({"error": "保存消息失败，详情见后端日志"}), 500
+def _chat_build_messages(run_sess, resume_from):
+    speaker = next_speaker(run_sess)      # 现在恒为空：一轮里在场角色各自发言
+    cast = [c["name"] for c in ensure_characters(run_sess)]
+    messages = build_messages(run_sess, speaker)
+    if resume_from:
+        messages.append({"role": "assistant", "content": resume_from})
+        messages.append({"role": "user", "content": (
+            "上一条回复被截断了。从它停下的那个字接着写，"
+            "不要重复已经写过的内容，不要重新开头，不要加任何说明。"),
+        })
+    return speaker, cast, messages
 
-    # 前端不再传温度，改成创意档位；显式传的 temperature 仍然优先（兼容旧页面）
-    try:
-        temperature = float(data.get("temperature", creativity_temp()))
-    except (TypeError, ValueError):
-        temperature = creativity_temp()
-    temperature = max(0.0, min(1.5, temperature))
 
-    _prompt_chars = sum(len(m.get("content") or "") for m in messages)
-    _system_chars = sum(len(m.get("content") or "") for m in messages
-                        if m.get("role") == "system")
-    metrics.begin(sid, _prompt_chars, _system_chars, len(messages))
-
-    # 生成和浏览器连接解绑：刷新页面只是不看了，不该把正在写的一轮掐掉。
-    # 真正叫停只有一个入口——/api/chat/stop 置位，写盘前必看一眼。
-    clear_stop(sid)
-
-    def body():
-        use_rp = sess_mode == "rp"
-        parts = []
-        reasoning = []
-        # 先告诉前端这轮由谁发言，流式渲染才能丢掉别人抢话的段落
-        yield sse({"type": "speaker", "name": speaker})
-        # 硬下限会跟密度打架：thin 只要求写二十来字，却被五十字的门槛，
-        # 打回重试，重试只会往多里写
-        _floor = max(10, min(MIN_CHAT_CHARS, input_density(run_sess)[1][0]))
-        answer, attempts_used = yield from _stream_model(
-            messages, speaker, temperature, tier_limits()["attempts"], use_rp,
-            _floor, sid=sid, sink=parts, reasoning_sink=reasoning)
-
-        # 被叫停时 answer 是 None，但已经吐出来的字还留着：存成半截，
-        # 否则点了停止屏幕上什么都没有，想重发都找不到地方点
-        if answer is None:
-            if stop_requested(sid):
-                # 换候选时旧回复仍好好的，半截别追加到它后面
-                if not is_swipe:
-                    _save_partial(sid, "".join(parts), speaker, use_rp, cast)
-                metrics.note("stream.stop", sid=sid, stage="partial")
-                metrics.end(sid, ok=False, cancelled=True)
-            return
-
-        turn = parse_turn(answer, speaker, cast if use_rp else None)
-        # StatusBlock 写坏了也是解析失败，不能只盯单行写法
-        if not turn.get("status") and ("[[" in answer or "【地点" in answer
-                                             or "statusblock" in answer.lower()):
-            # 只记长度和指纹：原文是私人剧情，落进日志就是长期可 grep
-            metrics.note("status.parse_fail", sid=sid, mode="rp" if use_rp else "normal",
-                         raw_len=len(answer))
-        if use_rp and not (turn["lines"] or turn["narrator"]):
+def _chat_commit_stream(job, turn, attempts_used, reasoning):
+    """提交这一轮并推 done；卡在提交前的校验都在这里，锁范围保持不变。"""
+    sid = job["sid"]
+    use_rp = job["use_rp"]
+    is_swipe = job["is_swipe"]
+    resume_from = job["resume_from"]
+    with get_session_lock(sid):
+        s2 = load_session(sid)
+        if s2 is None:
+            # 这一局在生成途中被删了（清空、导入覆盖、手动删文件）。
+            # 以前这里退回空值继续报 done，正文就这么没了，界面上
+            # 还像写成功了一样。现在明确告诉用户：写完了，但没处存。
+            metrics.note("stream.lost", sid=sid, stage="session_gone")
+            metrics.end(sid, ok=False)
             yield sse({"type": "error",
-                       "message": "模型这一轮没写出内容（旁白和角色发言都空），请重试。"})
+                       "message": "这一局在生成过程中被删掉了，刚写的内容没能存下。"})
             return
-        if not use_rp and not turn["narrator"]:
-            yield sse({"type": "error", "message": "模型没有给出内容，请重试。"})
-            return
-
-        if stop_requested(sid):
-            if not is_swipe:
-                _save_partial(sid, answer, speaker, use_rp, cast)
-            metrics.note("stream.stop", sid=sid, stage="before_commit")
-            metrics.end(sid, ok=False, cancelled=True)
-            return                # 用户已经点了停止，这一轮不算完成
-        with get_session_lock(sid):
-            s2 = load_session(sid)
-            if s2 is None:
-                # 这一局在生成途中被删了（清空、导入覆盖、手动删文件）。
-                # 以前这里退回空值继续报 done，正文就这么没了，界面上
-                # 还像写成功了一样。现在明确告诉用户：写完了，但没处存。
-                metrics.note("stream.lost", sid=sid, stage="session_gone")
+        swipe_upto = None
+        if is_swipe:
+            # 真实会话到提交这一步才动：旧回复收成候选，再按它产生之前的
+            # 现场落下新回复。生成中途失败的话，旧回复一直留在会话里。
+            smsgs = s2.get("messages") or []
+            old = smsgs[-1] if smsgs else None
+            if not (isinstance(old, dict) and old.get("role") == "assistant"):
+                metrics.note("stream.lost", sid=sid, stage="swipe_gone")
                 metrics.end(sid, ok=False)
                 yield sse({"type": "error",
-                           "message": "这一局在生成过程中被删掉了，刚写的内容没能存下。"})
+                           "message": "要换候选的那条回复已经变了，这次没有存下。"})
                 return
-            swipe_upto = None
-            if is_swipe:
-                # 真实会话到提交这一步才动：旧回复收成候选，再按它产生之前的
-                # 现场落下新回复。生成中途失败的话，旧回复一直留在会话里。
-                smsgs = s2.get("messages") or []
-                old = smsgs[-1] if smsgs else None
-                if not (isinstance(old, dict) and old.get("role") == "assistant"):
-                    metrics.note("stream.lost", sid=sid, stage="swipe_gone")
-                    metrics.end(sid, ok=False)
-                    yield sse({"type": "error",
-                               "message": "要换候选的那条回复已经变了，这次没有存下。"})
-                    return
-                prev_snap2 = _prev_snapshot(smsgs, len(smsgs) - 1)
-                variants = _swipe_variants(old)
-                swipe_upto = int(s2.get("compressed_upto") or 0)
-                _rewind_to(s2, len(smsgs) - 1)
-                if prev_snap2 is not None:
-                    _restore_snapshot(s2, prev_snap2)
-                s2["pending_swipes"] = variants
-            _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True,
-                         reasoning="".join(reasoning))
-            if swipe_upto is not None and int(s2.get("compressed_upto") or 0) != swipe_upto:
-                # 换候选把压缩游标退回去了：旧索引里还留着上一版正文的明文
-                memory_store.forget(sid)
-            # 状态更新要用这一轮的正文；不续写才有意义
-            states_body = "" if resume_from else (
-                (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))
-            turn_no_done = int(s2.get("turn") or 0)
-            context = context_tokens(s2)
-            count = len(s2.get("messages") or [])
-            characters = ensure_characters(s2)
+            prev_snap2 = _prev_snapshot(smsgs, len(smsgs) - 1)
+            variants = _swipe_variants(old)
+            swipe_upto = int(s2.get("compressed_upto") or 0)
+            _rewind_to(s2, len(smsgs) - 1)
+            if prev_snap2 is not None:
+                _restore_snapshot(s2, prev_snap2)
+            s2["pending_swipes"] = variants
+        _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True,
+                     reasoning=reasoning)
+        if swipe_upto is not None and int(s2.get("compressed_upto") or 0) != swipe_upto:
+            # 换候选把压缩游标退回去了：旧索引里还留着上一版正文的明文
+            memory_store.forget(sid)
+        # 状态更新要用这一轮的正文；不续写才有意义
+        states_body = "" if resume_from else (
+            (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))
+        turn_no_done = int(s2.get("turn") or 0)
+        context = context_tokens(s2)
+        count = len(s2.get("messages") or [])
+        characters = ensure_characters(s2)
 
-        yield sse({
-            "type": "done",
-            "title": (s2 or {}).get("title", ""),
-            "context_tokens": context,
-            "context": context_info(s2),
-            "message_count": count,
-            "attempts": attempts_used,
-            "turn": turn,
-            "turn_no": turn_no_done,
-            "states_pending": bool(states_body),
-            "status": (s2 or {}).get("status") or {},
-            "characters": characters,
-            "pending_character": (s2 or {}).get("pending_character"),
-        })
-        metrics.end(sid, ok=True, attempts=attempts_used)
-        if states_body:
-            # 锁已经放开了（上面 with 结束），后台线程现在拿得到
-            _start_states_refresh(sid, states_body, turn_no_done)
-        background_compress(sid)
+    yield sse({
+        "type": "done",
+        "title": (s2 or {}).get("title", ""),
+        "context_tokens": context,
+        "context": context_info(s2),
+        "message_count": count,
+        "attempts": attempts_used,
+        "turn": turn,
+        "turn_no": turn_no_done,
+        "states_pending": bool(states_body),
+        "status": (s2 or {}).get("status") or {},
+        "characters": characters,
+        "pending_character": (s2 or {}).get("pending_character"),
+    })
+    metrics.end(sid, ok=True, attempts=attempts_used)
+    if states_body:
+        # 锁已经放开了（上面 with 结束），后台线程现在拿得到
+        _start_states_refresh(sid, states_body, turn_no_done)
 
+
+def _chat_turn_events(job):
+    """一轮聊天的事件流：模型流、停止/解析校验、提交和收尾。"""
+    sid = job["sid"]
+    use_rp = job["use_rp"]
+    is_swipe = job["is_swipe"]
+    parts = []
+    reasoning = []
+    # 先告诉前端这轮由谁发言，流式渲染才能丢掉别人抢话的段落
+    yield sse({"type": "speaker", "name": job["speaker"]})
+    # 硬下限会跟密度打架：thin 只要求写二十来字，却被五十字的门槛，
+    # 打回重试，重试只会往多里写
+    _floor = max(10, min(MIN_CHAT_CHARS, input_density(job["run_sess"])[1][0]))
+    answer, attempts_used = yield from _stream_model(
+        job["messages"], job["speaker"], job["temperature"],
+        tier_limits()["attempts"], use_rp, _floor, sid=sid, sink=parts,
+        reasoning_sink=reasoning)
+
+    # 被叫停时 answer 是 None，但已经吐出来的字还留着：存成半截，
+    # 否则点了停止屏幕上什么都没有，想重发都找不到地方点
+    if answer is None:
+        if stop_requested(sid):
+            # 换候选时旧回复仍好好的，半截别追加到它后面
+            if not is_swipe:
+                _save_partial(sid, "".join(parts), job["speaker"], use_rp, job["cast"])
+            metrics.note("stream.stop", sid=sid, stage="partial")
+            metrics.end(sid, ok=False, cancelled=True)
+        return
+
+    turn = parse_turn(answer, job["speaker"], job["cast"] if use_rp else None)
+    # StatusBlock 写坏了也是解析失败，不能只盯单行写法
+    if not turn.get("status") and ("[[" in answer or "【地点" in answer
+                                         or "statusblock" in answer.lower()):
+        # 只记长度和指纹：原文是私人剧情，落进日志就是长期可 grep
+        metrics.note("status.parse_fail", sid=sid, mode="rp" if use_rp else "normal",
+                     raw_len=len(answer))
+    if use_rp and not (turn["lines"] or turn["narrator"]):
+        yield sse({"type": "error",
+                   "message": "模型这一轮没写出内容（旁白和角色发言都空），请重试。"})
+        return
+    if not use_rp and not turn["narrator"]:
+        yield sse({"type": "error", "message": "模型没有给出内容，请重试。"})
+        return
+
+    if stop_requested(sid):
+        if not is_swipe:
+            _save_partial(sid, answer, job["speaker"], use_rp, job["cast"])
+        metrics.note("stream.stop", sid=sid, stage="before_commit")
+        metrics.end(sid, ok=False, cancelled=True)
+        return                # 用户已经点了停止，这一轮不算完成
+
+    yield from _chat_commit_stream(job, turn, attempts_used, "".join(reasoning))
+    background_compress(sid)
+
+
+def _chat_response(job):
+    sid = job["sid"]
     q = queue.Queue()
 
     def runner():
         # 真正跑生成的是这个线程。浏览器那头断掉只影响下面的转发，
         # 跑完照样落盘，刷新回来就看得见。
         try:
-            for chunk in body():
+            for chunk in _chat_turn_events(job):
                 q.put(chunk)
         except Exception as exc:
             app.logger.exception("生成线程异常：%s", exc)
@@ -2668,3 +2694,67 @@ def api_chat():
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/api/chat")
+def api_chat():
+    data = request.get_json(silent=True) or {}
+    sid = data.get("session_id")
+    text = _str(data, "message")
+    is_retry = bool(data.get("retry"))
+    is_continue = bool(data.get("continue"))
+    is_swipe = bool(data.get("swipe"))
+
+    if not text and not is_continue:
+        return jsonify({"error": "消息不能为空"}), 400
+    if not session_path(sid):
+        return jsonify({"error": "非法的会话 ID"}), 400
+
+    if not try_acquire_busy(sid):
+        return jsonify({"error": "上一条消息还在生成中，请稍候再试"}), 409
+
+    sess_mode = mode_of()
+    try:
+        with get_session_lock(sid):
+            sess = load_session(sid)
+            if not sess:
+                raise LookupError("会话不存在")
+            sess_mode = mode_for(sess)
+            run_sess, resume_from, error = _chat_prepare(
+                sess, text, is_retry, is_continue, is_swipe)
+            if error:
+                release_busy(sid)
+                return jsonify({"error": error}), 400
+            speaker, cast, messages = _chat_build_messages(run_sess, resume_from)
+    except LookupError as exc:
+        release_busy(sid)
+        return jsonify({"error": str(exc)}), 404
+    except Exception as exc:
+        release_busy(sid)
+        app.logger.exception("追加用户消息失败：%s", exc)
+        # 异常串里带着路径和 JSON 结构，只进日志不进响应
+        metrics.note("session.save_fail", sid=sid, error=str(exc)[:300])
+        return jsonify({"error": "保存消息失败，详情见后端日志"}), 500
+
+    # 前端不再传温度，改成创意档位；显式传的 temperature 仍然优先（兼容旧页面）
+    try:
+        temperature = float(data.get("temperature", creativity_temp()))
+    except (TypeError, ValueError):
+        temperature = creativity_temp()
+    temperature = max(0.0, min(1.5, temperature))
+
+    _prompt_chars = sum(len(m.get("content") or "") for m in messages)
+    _system_chars = sum(len(m.get("content") or "") for m in messages
+                        if m.get("role") == "system")
+    metrics.begin(sid, _prompt_chars, _system_chars, len(messages))
+
+    # 生成和浏览器连接解绑：刷新页面只是不看了，不该把正在写的一轮掐掉。
+    # 真正叫停只有一个入口——/api/chat/stop 置位，写盘前必看一眼。
+    clear_stop(sid)
+
+    return _chat_response({
+        "sid": sid, "run_sess": run_sess, "messages": messages,
+        "speaker": speaker, "cast": cast, "temperature": temperature,
+        "use_rp": sess_mode == "rp", "resume_from": resume_from,
+        "is_swipe": is_swipe,
+    })

@@ -993,23 +993,7 @@ def persist_settings():
             except OSError:
                 pass
 
-def load_settings():
-    global _loaded
-    _loaded = True
-    _dirty.clear()
-    try:
-        with open(SETTINGS_PATH, encoding="utf-8") as f:
-            data = json.load(f) or {}
-    except (OSError, json.JSONDecodeError, AttributeError):
-        return
-    if not isinstance(data, dict):
-        return
-
-    global _reasoning
-    level = data.get("reasoning")
-    if level in REASONING_LEVELS:
-        _reasoning = level
-
+def _load_provider_overrides(data):
     providers = data.get("providers")
     if isinstance(providers, dict):
         for pid, conf in providers.items():
@@ -1019,6 +1003,8 @@ def load_settings():
                     if k in ("base_url", "api_key", "models", "label") and isinstance(v, (str, list))
                 }
 
+
+def _load_model_selection(data):
     # 模型选择必须在读完提供方之后才校验：自定义提供方只存在于 providers 里。
     # 旧版本把 model 存成嵌套的 {provider, model}，现在是 provider 和 model 平级两个字段，两种都得认。
     # 之前只认嵌套形式，于是平级写法落进“字符串=旧格式”分支，provider 被强制改回 ollama，
@@ -1036,6 +1022,8 @@ def load_settings():
         _model_state["provider"] = pid
         _model_state["model"] = name
 
+
+def _load_writing_modes(data):
     # 旧版本的 writing 没有版本号：默认值在那一版是 6 个角色，按新版重置一次
     write_conf = data.get("writing")
     if isinstance(write_conf, dict) and data.get("writing_version") == 1:
@@ -1046,6 +1034,9 @@ def load_settings():
         save_tier(data["tier"], persist=False)
     if data.get("creativity") in CREATIVITY_LEVELS:
         save_creativity(data["creativity"], persist=False)
+
+
+def _load_image_speech(data):
     for key, store, defaults in (("image", "_image", IMAGE_DEFAULTS),
                                 ("speech", "_speech", SPEECH_DEFAULTS)):
         saved = data.get(key)
@@ -1055,9 +1046,9 @@ def load_settings():
         for field, default in defaults.items():
             if field in saved:
                 bucket[field] = saved[field]
-    if isinstance(data.get("memory"), dict):
-        save_memory(data["memory"], persist=False)
 
+
+def _normalize_speech():
     # 盘上的旧结构要归一下：不然 persist_settings() 会把它原样写回去，
     # speech_conf() 里那套迁移就永远只能在读的时候救一下，写回去又是旧的
     if "mode" not in _speech and "stream" in _speech:
@@ -1077,6 +1068,8 @@ def load_settings():
     if not _speech.get("url"):
         _speech["url"] = SPEECH_DEFAULTS["url"]
 
+
+def _load_personas(data):
     saved_personas = data.get("personas")
     if isinstance(saved_personas, list):
         global _personas
@@ -1097,16 +1090,15 @@ def load_settings():
         with _persona_lock:
             _personas = clean[:PERSONAS_MAX]
 
+
+def _load_prices_deleted(data):
     saved_deleted = data.get("prices_deleted")
     if isinstance(saved_deleted, list):
         global _prices_deleted
         _prices_deleted = {str(x).strip().lower() for x in saved_deleted if str(x).strip()}
 
-    saved_prices = data.get("prices")
-    if isinstance(saved_prices, (dict, str)):
-        # 载入时不重新推导删除名单，用文件里记的那份
-        _load_prices(saved_prices)
 
+def _load_backup_settings(data):
     backup_saved = data.get("backup")
     if isinstance(backup_saved, dict):
         if "enabled" in backup_saved:
@@ -1129,6 +1121,40 @@ def load_settings():
                 keep = _backup["keep"]
             lo, hi = BACKUP_BOUNDS["keep"]
             _backup["keep"] = max(lo, min(hi, keep))
+
+
+def load_settings():
+    global _loaded
+    _loaded = True
+    _dirty.clear()
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f) or {}
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return
+    if not isinstance(data, dict):
+        return
+
+    global _reasoning
+    level = data.get("reasoning")
+    if level in REASONING_LEVELS:
+        _reasoning = level
+
+    _load_provider_overrides(data)
+    _load_model_selection(data)
+    _load_writing_modes(data)
+    _load_image_speech(data)
+    if isinstance(data.get("memory"), dict):
+        save_memory(data["memory"], persist=False)
+    _normalize_speech()
+    _load_personas(data)
+    _load_prices_deleted(data)
+
+    saved_prices = data.get("prices")
+    if isinstance(saved_prices, (dict, str)):
+        # 载入时不重新推导删除名单，用文件里记的那份
+        _load_prices(saved_prices)
+    _load_backup_settings(data)
 
     # 云端 Key 被清掉后，不能把当前模型留在一个已不可用的提供方上
     if not provider_usable(_model_state["provider"]):

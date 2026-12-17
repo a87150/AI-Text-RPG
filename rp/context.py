@@ -110,6 +110,70 @@ def context_info(sess):
         },
     }
 
+def _summary_text(old, user_name, ai_name):
+    return "\n".join(
+        ("【旁白】%s\n" % m["narrator"] if m.get("narrator") else "")
+        + "%s：%s" % (
+            # 直接下标碰上缺字段的旧消息会抛 KeyError，
+            # 而它在后台线程里，异常只落一条 warning，整次压缩就白跑了
+            m.get("speaker") or (user_name if m.get("role") == "user" else ai_name),
+            m.get("content") or "",
+        )
+        for m in old
+    )
+
+
+def _generate_summary(prompt, max_attempts):
+    summary = ""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            summary = model_text(
+                [{"role": "user", "content": prompt}],
+                temperature=0.3 + 0.1 * (attempt - 1),
+                # 压缩是照着原文重组，不是推演。用全局档位会让模型先想一大段，
+                # 白烧 token，还有把思考混进摘要的风险
+                reasoning="low",
+            )
+        except Exception as exc:
+            app.logger.warning("压缩第 %d 次失败：%s", attempt, exc)
+            summary = ""
+            continue
+        if summary:
+            break
+    return summary
+
+
+def _store_compressed(sid, snapshot_len, start, split, summary):
+    with get_session_lock(sid):
+        sess = load_session(sid)
+        if not sess:
+            return False
+        current = sess.get("messages") or []
+        if len(current) != snapshot_len:
+            app.logger.info("压缩放弃：期间会话内容变化")
+            return False
+        new_start = start + split
+        prev = sess.get("compress") or {}
+        # dropped 记的是「现在有多少条不在上下文里」，不是累计折叠次数。
+        # 撤回和重写会把 compressed_upto 往回退、甚至清零（见 api 的重写逻辑），
+        # 累加出来的数会虚高到实际条数的几倍：383 条的会话能报成折叠了 3393 条。
+        # 直接按游标算，永远不会错。
+        folded = "".join((m.get("content") or "")
+                          for m in (current or [])[:new_start])
+        sess["compress"] = {
+            "times": int(prev.get("times") or 0) + 1,
+            "dropped": new_start,
+            "dropped_tokens": _tokens(folded),
+            "updated_at": time.time(),
+        }
+        sess["summary"] = summary
+        # 只把游标往前推，消息本身一条不删：界面要能一直回看，
+        # 存档、导出、重写也都还是完整的
+        sess["compressed_upto"] = new_start
+        save_session(sess)
+        return True
+
+
 # ============================== 剧情压缩 ==============================
 def compress_session(sid, force=False, max_attempts=2):
     with get_session_lock(sid):
@@ -146,66 +210,15 @@ def compress_session(sid, force=False, max_attempts=2):
         user_name, ai_name = role_labels(sess)
         snapshot_len = len(all_msgs)
 
-    text = "\n".join(
-        ("【旁白】%s\n" % m["narrator"] if m.get("narrator") else "")
-        + "%s：%s" % (
-            # 直接下标碰上缺字段的旧消息会抛 KeyError，
-            # 而它在后台线程里，异常只落一条 warning，整次压缩就白跑了
-            m.get("speaker") or (user_name if m.get("role") == "user" else ai_name),
-            m.get("content") or "",
-        )
-        for m in old
-    )
+    text = _summary_text(old, user_name, ai_name)
     prompt = build_summary_prompt(prev_summary, text)
 
-    summary = ""
-    for attempt in range(1, max_attempts + 1):
-        try:
-            summary = model_text(
-                [{"role": "user", "content": prompt}],
-                temperature=0.3 + 0.1 * (attempt - 1),
-                # 压缩是照着原文重组，不是推演。用全局档位会让模型先想一大段，
-                # 白烧 token，还有把思考混进摘要的风险
-                reasoning="low",
-            )
-        except Exception as exc:
-            app.logger.warning("压缩第 %d 次失败：%s", attempt, exc)
-            summary = ""
-            continue
-        if summary:
-            break
+    summary = _generate_summary(prompt, max_attempts)
 
     if not summary:
         return False
 
-    with get_session_lock(sid):
-        sess = load_session(sid)
-        if not sess:
-            return False
-        current = sess.get("messages") or []
-        if len(current) != snapshot_len:
-            app.logger.info("压缩放弃：期间会话内容变化")
-            return False
-        new_start = start + split
-        prev = sess.get("compress") or {}
-        # dropped 记的是「现在有多少条不在上下文里」，不是累计折叠次数。
-        # 撤回和重写会把 compressed_upto 往回退、甚至清零（见 api 的重写逻辑），
-        # 累加出来的数会虚高到实际条数的几倍：383 条的会话能报成折叠了 3393 条。
-        # 直接按游标算，永远不会错。
-        folded = "".join((m.get("content") or "")
-                          for m in (current or [])[:new_start])
-        sess["compress"] = {
-            "times": int(prev.get("times") or 0) + 1,
-            "dropped": new_start,
-            "dropped_tokens": _tokens(folded),
-            "updated_at": time.time(),
-        }
-        sess["summary"] = summary
-        # 只把游标往前推，消息本身一条不删：界面要能一直回看，
-        # 存档、导出、重写也都还是完整的
-        sess["compressed_upto"] = new_start
-        save_session(sess)
-        return True
+    return _store_compressed(sid, snapshot_len, start, split, summary)
 
 
 _compress_fail_at = {}       # sid -> 上次失败时间

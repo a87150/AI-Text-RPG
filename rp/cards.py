@@ -406,38 +406,16 @@ def card_to_story(card: dict) -> dict:
         "lore": lore,
     }
 
-def story_to_card(story: dict) -> dict:
-    """把代面故事映射成 SillyTavern V2 角色卡。"""
-    story = story if isinstance(story, dict) else {}
-    characters = [c for c in (story.get("characters") or []) if isinstance(c, dict)]
-    first = characters[0] if characters else {}
+def _card_text(value):
+    return _text(value).replace(PLACEHOLDER, "{{user}}").strip()
 
-    def text(value):
-        return _text(value).replace(PLACEHOLDER, "{{user}}").strip()
 
-    title = text(story.get("title")) or "未命名故事"
-    name = text(first.get("name"))[:24] or title[:40] or "角色"
-    role = text(first.get("role"))
-    others = []
-    for character in characters[1:]:
-        other_name = text(character.get("name"))
-        other_role = text(character.get("role"))
-        if other_name or other_role:
-            others.append("· %s%s" % (other_name, ("：" + other_role) if other_role else ""))
-    description = _join_blocks([
-        role,
-        ("【其他角色】\n" + "\n".join(others)) if others else "",
-    ])
-    scenario = text(story.get("world"))
-    user_role = text(story.get("user_role"))
-    if user_role:
-        scenario = _join_blocks([scenario, "【用户身份】\n" + user_role])
-
+def _story_lore(entries):
     lore = []
-    for entry in story.get("lore") or []:
+    for entry in entries or []:
         if not isinstance(entry, dict):
             continue
-        content = text(entry.get("content"))
+        content = _card_text(entry.get("content"))
         if not content:
             continue
         keys = [k.strip() for k in _text(entry.get("keys")).replace("，", ",").split(",")
@@ -459,6 +437,34 @@ def story_to_card(story: dict) -> dict:
             "depth": depth,
             "extensions": {"position": position, "depth": depth},
         })
+    return lore
+
+
+def story_to_card(story: dict) -> dict:
+    """把代面故事映射成 SillyTavern V2 角色卡。"""
+    story = story if isinstance(story, dict) else {}
+    characters = [c for c in (story.get("characters") or []) if isinstance(c, dict)]
+    first = characters[0] if characters else {}
+
+    title = _card_text(story.get("title")) or "未命名故事"
+    name = _card_text(first.get("name"))[:24] or title[:40] or "角色"
+    role = _card_text(first.get("role"))
+    others = []
+    for character in characters[1:]:
+        other_name = _card_text(character.get("name"))
+        other_role = _card_text(character.get("role"))
+        if other_name or other_role:
+            others.append("· %s%s" % (other_name, ("：" + other_role) if other_role else ""))
+    description = _join_blocks([
+        role,
+        ("【其他角色】\n" + "\n".join(others)) if others else "",
+    ])
+    scenario = _card_text(story.get("world"))
+    user_role = _card_text(story.get("user_role"))
+    if user_role:
+        scenario = _join_blocks([scenario, "【用户身份】\n" + user_role])
+
+    lore = _story_lore(story.get("lore"))
 
     notes = "由代面导出。原故事：%s" % title
     if others:
@@ -474,10 +480,10 @@ def story_to_card(story: dict) -> dict:
         "description": description,
         "personality": "",
         "scenario": scenario,
-        "first_mes": text(story.get("opening")),
+        "first_mes": _card_text(story.get("opening")),
         "mes_example": "",
         "creator_notes": notes,
-        "system_prompt": text(story.get("rules")),
+        "system_prompt": _card_text(story.get("rules")),
         "post_history_instructions": "",
         "alternate_greetings": [],
         "tags": [],

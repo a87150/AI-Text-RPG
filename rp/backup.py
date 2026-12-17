@@ -207,6 +207,51 @@ def _read_keys():
             for pid, item in (data.get("providers") or {}).items()
             if isinstance(item, dict)}
 
+def _restore_member(zf, info, inner, root, sep):
+    target = os.path.normpath(os.path.join(DATA_DIR, inner))
+    # 挡住 ../ 这类跑出 data/ 的路径
+    if not target.startswith(root + sep):
+        return False
+    folder = os.path.dirname(target)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    # 先写临时文件再原子替换：直接覆盖的话，中途崩一次就留下
+    # 半截 JSON，会话读不出来，界面上就是"这一局没了"。
+    tmp = "%s.restore.tmp" % target
+    try:
+        with open(tmp, "wb") as dst:
+            dst.write(zf.read(info))
+        os.replace(tmp, target)
+    finally:
+        if os.path.isfile(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return True
+
+
+def _restore_settings(settings_body, keys):
+    filled = 0
+    try:
+        data = json.loads(settings_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict):
+        for pid, item in (data.get("providers") or {}).items():
+            if not isinstance(item, dict) or item.get("api_key"):
+                continue
+            if keys.get(pid):
+                item["api_key"] = keys[pid]
+                filled += 1
+        try:
+            with open(os.path.join(DATA_DIR, "settings.json"), "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except OSError:
+            pass
+    return filled
+
+
 def restore(name):
     """把一份备份解回 data/。
 
@@ -251,47 +296,13 @@ def restore(name):
             if inner == "settings.json":
                 settings_body = zf.read(info)
                 continue
-            target = os.path.normpath(os.path.join(DATA_DIR, inner))
-            # 挡住 ../ 这类跑出 data/ 的路径
-            if not target.startswith(root + sep):
-                continue
-            folder = os.path.dirname(target)
-            if folder:
-                os.makedirs(folder, exist_ok=True)
-            # 先写临时文件再原子替换：直接覆盖的话，中途崩一次就留下
-            # 半截 JSON，会话读不出来，界面上就是"这一局没了"。
-            tmp = "%s.restore.tmp" % target
-            try:
-                with open(tmp, "wb") as dst:
-                    dst.write(zf.read(info))
-                os.replace(tmp, target)
-            finally:
-                if os.path.isfile(tmp):
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-            written += 1
+            if _restore_member(zf, info, inner, root, sep):
+                written += 1
 
     filled = 0
     if settings_body is not None:
         written += 1
-        try:
-            data = json.loads(settings_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            data = None
-        if isinstance(data, dict):
-            for pid, item in (data.get("providers") or {}).items():
-                if not isinstance(item, dict) or item.get("api_key"):
-                    continue
-                if keys.get(pid):
-                    item["api_key"] = keys[pid]
-                    filled += 1
-            try:
-                with open(os.path.join(DATA_DIR, "settings.json"), "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
-            except OSError:
-                pass
+        filled = _restore_settings(settings_body, keys)
     # 只有走到这里才算还原成功，这时候才轮到裁剪——包括那张刚打的底。
     # 上面每条异常路径都绕开了这一行，原因见 create() 那里的注释。
     prune()

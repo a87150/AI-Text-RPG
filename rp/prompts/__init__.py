@@ -343,6 +343,15 @@ def rating_line(name):
         return ""
     return "【内容尺度：%s】" % name + chr(10) + body
 
+def _facts_prompt(book):
+    # 不带"第几轮"：模型本来就不知道现在是第几轮，给个数字它反而会当成
+    # "已经过了这么多轮"，跟手上只有几轮的历史对不上，时间感就散了
+    lines = ["【这些已经发生，不能当成没发生、也不能反悔】"]
+    for f in book:
+        lines.append("· %s" % (f.get("fact") or ""))
+    return "\n".join(lines)
+
+
 def build_system_prompt(sess, speaker=None, parts_out=None):
     """拼这一轮的 system prompt。parts_out 传字典就顺手告一段落各占多少字，
     面板要画占比条，分段统计只能在这儿做——拼完再切开就认不回来了。"""
@@ -410,12 +419,7 @@ def build_system_prompt(sess, speaker=None, parts_out=None):
         add("status", "【此刻的处境】" + "\n" + scene)
     book = active_facts(sess)
     if book:
-        # 不带"第几轮"：模型本来就不知道现在是第几轮，给个数字它反而会当成
-        # "已经过了这么多轮"，跟手上只有几轮的历史对不上，时间感就散了
-        lines = ["【这些已经发生，不能当成没发生、也不能反悔】"]
-        for f in book:
-            lines.append("· %s" % (f.get("fact") or ""))
-        add("facts", "\n".join(lines))
+        add("facts", _facts_prompt(book))
     # 额外要求（sess["rules"]）是写设定时用的提示词，不进这里。
     # 故事推进时拿着它只会跟「写法」抢位置，真正要生效的地方是 _extra_block。
     _density, _ = input_density(sess)
@@ -668,17 +672,7 @@ def message_segments(msg):
         out.append((str(line.get("speaker") or "").strip(), text))
     return out
 
-def build_messages(sess, speaker=None):
-    """历史消息还原成「旁白 + 角色」的形式，让模型明白谁说过什么。"""
-    messages = [{"role": "system", "content": build_system_prompt(sess, speaker)}]
-    recent = " ".join(
-        str(m.get("content") or m.get("narrator") or "")
-        for m in (sess.get("messages") or [])[-LORE_SCAN_MESSAGES:]
-    )
-    hits = lore_hits(sess, recent)
-    top_hits = [h for h in hits if not h.get("depth")]
-    if top_hits:
-        messages.insert(0, {"role": "system", "content": _lore_block(sess, top_hits)})
+def _append_history_messages(messages, sess):
     # 压缩不删消息，只是把游标推到摘要覆盖到的位置；
     # 消息本身留着给界面回看、导出和重写用
     history = sess.get("messages") or []
@@ -723,18 +717,9 @@ def build_messages(sess, speaker=None):
                 messages.append({"role": "assistant", "content": head + "【%s】%s" % (name, content)})
             else:
                 messages.append({"role": "assistant", "content": head + content})
-    # 人设锚定要等 history 拼完再插：在这之前 messages 里只有 system，
-    # len(messages) - 3 恒是负数，被 max(1, …) 夹成 1——等于一直贴在
-    # 系统提示词后面，根本没挪到「最近几轮」附近。找最后一条 user
-    # 消息插在它前面，让锚定挨着这一轮的输入。
-    turn = int(sess.get("turn") or 0)
-    if turn and turn % tier_limits()["anchor_every"] == 0:
-        anchor = build_anchor_block(sess)
-        if anchor:
-            at = next((i for i in range(len(messages) - 1, 0, -1)
-                       if messages[i].get("role") == "user"),
-                      max(1, len(messages) - 3))
-            messages.insert(at, {"role": "system", "content": anchor})
+
+
+def _insert_deep_lore(messages, hits, sess):
     # 指定了「倒数第 N 条消息前」的世界书条目，在历史拼完后再插。
     # 从近到远插：先插位置靠后的，前面那些序号不会被打乱。
     deep = {}
@@ -749,6 +734,9 @@ def build_messages(sess, speaker=None):
             if block:
                 messages.insert(max(1, base_len - depth),
                                 {"role": "system", "content": block})
+
+
+def _append_tail_hint(messages, sess):
     level, (tlo, thi) = input_density(sess)
     if mode_for(sess) == "rp":
         # 尾巴和 rules 必须同一个口径。rules 里的合计上限按「旁白 + 每人一份」
@@ -770,6 +758,34 @@ def build_messages(sess, speaker=None):
             if item.get("role") == "user":
                 item["content"] = item["content"].rstrip() + "\n\n" + tail
                 break
+
+
+def build_messages(sess, speaker=None):
+    """历史消息还原成「旁白 + 角色」的形式，让模型明白谁说过什么。"""
+    messages = [{"role": "system", "content": build_system_prompt(sess, speaker)}]
+    recent = " ".join(
+        str(m.get("content") or m.get("narrator") or "")
+        for m in (sess.get("messages") or [])[-LORE_SCAN_MESSAGES:]
+    )
+    hits = lore_hits(sess, recent)
+    top_hits = [h for h in hits if not h.get("depth")]
+    if top_hits:
+        messages.insert(0, {"role": "system", "content": _lore_block(sess, top_hits)})
+    _append_history_messages(messages, sess)
+    # 人设锚定要等 history 拼完再插：在这之前 messages 里只有 system，
+    # len(messages) - 3 恒是负数，被 max(1, …) 夹成 1——等于一直贴在
+    # 系统提示词后面，根本没挪到「最近几轮」附近。找最后一条 user
+    # 消息插在它前面，让锚定挨着这一轮的输入。
+    turn = int(sess.get("turn") or 0)
+    if turn and turn % tier_limits()["anchor_every"] == 0:
+        anchor = build_anchor_block(sess)
+        if anchor:
+            at = next((i for i in range(len(messages) - 1, 0, -1)
+                       if messages[i].get("role") == "user"),
+                      max(1, len(messages) - 3))
+            messages.insert(at, {"role": "system", "content": anchor})
+    _insert_deep_lore(messages, hits, sess)
+    _append_tail_hint(messages, sess)
     return messages
 
 def build_locked_block(user_name, ai_name):

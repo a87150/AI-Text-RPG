@@ -155,39 +155,59 @@ def has_cells(text):
     return len(state_cells(text)) >= 2
 
 
+def _clean_character(item):
+    if not isinstance(item, dict):
+        return None
+    name = strip_note(item.get("name") or "").strip()[:24]
+    # 这里是角色表唯一的归一化入口，四条写入路径（新建、更新、
+    # 保存设定、兜底建卡）最后都过这儿。模型会把「我」当成角色名
+    # 交上来，存进去就占掉一个位置，而且用户删了下次还会回来
+    if not name or is_bad_name(name):
+        return None
+    # 外部导入可能塞进数组/数字：角色表只有字符串字段，不逐字段收敛
+    # 的话 (item.get("role") or "").strip() 会在打开会话时直接 500
+    history = item.get("history")
+    return {
+        "name": name,
+        # 不截。role_chars 是「注入多少给模型」的档位策略，
+        # 不是存储上限——在这里截等于把用户写的设定真删掉，
+        # 而且截完还写回文件，救不回来
+        "role": str(item.get("role") or "").strip(),
+        # 不截 200 字：用户会把整组键值对（十好几行）粘进来，
+        # 截断等于把他写的状态真删掉一半，而且截完还写回文件
+        "state": str(item.get("state") or "").strip()[:2000],
+        # 这个角色朗读时用哪个音色。空 = 走设置里的音色表 / 默认音色
+        "voice": str(item.get("voice") or "").strip()[:40],
+        "style": str(item.get("style") or "").strip()[:60],
+        "talkativeness": talkativeness_of(item.get("talkativeness")),
+        "history": ([h for h in history if isinstance(h, str)]
+                    if isinstance(history, list) else [])[-CHARACTER_HISTORY_KEEP:],
+    }
+
+
+def _merge_character_into(base, item):
+    """同名 / 同一人的两张卡并成一张：设定取长的，其余取后到的非空。"""
+    if len(item["role"]) > len(base["role"]):
+        base["role"] = item["role"]
+    for key in ("state", "voice", "style"):
+        if item[key]:
+            base[key] = item[key]
+    if item["talkativeness"] != TALK_DEFAULT:
+        base["talkativeness"] = item["talkativeness"]
+    for h in item["history"]:
+        if h not in base["history"]:
+            base["history"].append(h)
+
+
 def ensure_characters(sess):
     """归一化角色表；老会话没有角色表时用 ai_name/ai_role 兜底成一个。"""
     chars = sess.get("characters")
     cleaned = []
     if isinstance(chars, list):
         for item in chars:
-            if not isinstance(item, dict):
-                continue
-            name = strip_note(item.get("name") or "").strip()[:24]
-            # 这里是角色表唯一的归一化入口，四条写入路径（新建、更新、
-            # 保存设定、兜底建卡）最后都过这儿。模型会把「我」当成角色名
-            # 交上来，存进去就占掉一个位置，而且用户删了下次还会回来
-            if not name or is_bad_name(name):
-                continue
-            # 外部导入可能塞进数组/数字：角色表只有字符串字段，不逐字段收敛
-            # 的话 (item.get("role") or "").strip() 会在打开会话时直接 500
-            history = item.get("history")
-            cleaned.append({
-                "name": name,
-                # 不截。role_chars 是「注入多少给模型」的档位策略，
-                # 不是存储上限——在这里截等于把用户写的设定真删掉，
-                # 而且截完还写回文件，救不回来
-                "role": str(item.get("role") or "").strip(),
-                # 不截 200 字：用户会把整组键值对（十好几行）粘进来，
-                # 截断等于把他写的状态真删掉一半，而且截完还写回文件
-                "state": str(item.get("state") or "").strip()[:2000],
-                # 这个角色朗读时用哪个音色。空 = 走设置里的音色表 / 默认音色
-                "voice": str(item.get("voice") or "").strip()[:40],
-                "style": str(item.get("style") or "").strip()[:60],
-                "talkativeness": talkativeness_of(item.get("talkativeness")),
-                "history": ([h for h in history if isinstance(h, str)]
-                            if isinstance(history, list) else [])[-CHARACTER_HISTORY_KEEP:],
-            })
+            one = _clean_character(item)
+            if one is not None:
+                cleaned.append(one)
     # 剥完括号补注可能撞名（「叶岩」和「叶岩（在篮球场）」本来是同一个），
     # 不合并就是两张同名卡并列，删一张另一张还在
     merged = {}
@@ -199,17 +219,7 @@ def ensure_characters(sess):
             merged[name] = item
             order.append(name)
             continue
-        # 设定取长的、状态和音色取后到的非空，历史接上
-        if len(item["role"]) > len(base["role"]):
-            base["role"] = item["role"]
-        for key in ("state", "voice", "style"):
-            if item[key]:
-                base[key] = item[key]
-        if item["talkativeness"] != TALK_DEFAULT:
-            base["talkativeness"] = item["talkativeness"]
-        for h in item["history"]:
-            if h not in base["history"]:
-                base["history"].append(h)
+        _merge_character_into(base, item)
     cleaned = [merged[n] for n in order]
 
     # 别名合并：「小姨」和「沈如珠」是一个人——沈如珠的设定里就写着
@@ -224,16 +234,7 @@ def ensure_characters(sess):
         if not other or other not in by_name:
             continue
         keep = by_name[other]
-        if len(c["role"]) > len(keep["role"]):
-            keep["role"] = c["role"]
-        for key in ("state", "voice", "style"):
-            if c[key]:
-                keep[key] = c[key]
-        if c["talkativeness"] != TALK_DEFAULT:
-            keep["talkativeness"] = c["talkativeness"]
-        for h in c["history"]:
-            if h not in keep["history"]:
-                keep["history"].append(h)
+        _merge_character_into(keep, c)
         by_name.pop(nm)
     cleaned = [by_name[k] for k in order if k in by_name]
 
@@ -501,92 +502,68 @@ def parse_state_reply(raw):
     return scene, blocks
 
 
-def refresh_states(sess, text):
-    """正文写完之后再过一遍角色状态。
+def _state_brief(c):
+    raw = (c.get("state") or "").strip()
+    return raw if has_cells(raw) else raw[:120]
 
-    指望模型自己在正文里补【变化】靠不住：实测二十几个角色只写了两三个。
-    主输出要顾文笔，这件事单独给它一次调用，只做这一件。
-    失败了就当没发生：状态是锦上添花，不能因为它弄丢这一轮正文。
-    """
-    chars = [c for c in ensure_characters(sess) if (c.get("name") or "").strip()]
-    body = (text or "").strip()
-    if not chars or not body:
-        return 0
-    names = [c["name"] for c in chars]
+
+def _state_prompt(names, scene, now, keys, body, cand):
     # 键值对状态整组交给模型：截断之后它只看得见前两项，
     # 后面十几项永远轮不到被更新，表现就是「状态一直不变」
-    def _brief(c):
-        raw = (c.get("state") or "").strip()
-        return raw if has_cells(raw) else raw[:120]
-    now = chr(10).join("%s：%s" % (c["name"], _brief(c) or "（未记录）")
-                       for c in chars)
-    # 把上一轮的场景也给它：没有基准它就会把所有人都算在现场
-    st0 = sess.get("status") or {}
-    scene = "%s；地点：%s" % (
-        "、".join(str(x) for x in (st0.get("present") or [])) or "（未记录）",
-        (st0.get("location") or st0.get("place") or "（未记录）"))
-    # 主角也算已知，免得被当成新人反复推给模型
-    _me = (role_labels(sess)[0] or "").strip()
-    cand = _unknown_names(body, set(names) | {_me}, 8)
-    # 这套键是本对话共用的，得在写入之前算：本轮写进去的键不能反过来当依据。
-    # 传 chars 而不是让函数自己再取一遍——它一取就重建，下面写进去的全丢
-    keys = session_state_keys(sess, chars)
-    try:
-        raw = model_text([
+    return [
         {"role": "system", "content": STATE_SYSTEM_EN if writing().get("language") == "en" else STATE_SYSTEM},
-            {"role": "user", "content": "【已知角色】%s" % "、".join(names)
-             + chr(10) + "【上一轮的场景】" + scene
-             + chr(10) + "【已知角色的状态】" + chr(10) + now
-             + chr(10) + ("【这套键】" + "、".join(keys) if keys else "【这套键】没设，只写「状态：一句话」")
-             + chr(10) + "【这一轮正文】" + chr(10) + body[:4000]
-             + (chr(10) + "【正文里挑出来的名字】" + "、".join(cand) if cand else "")
-             + chr(10) + "【提醒】上面那份是已知的，不是全部。"
-             + "【正文里挑出来的名字】是本地粗挑的，里面有真名也有误抓的词。"
-             + "这一轮真正在场、又不是已知角色的人，照原样写进在场——他们会被补成新角色；"
-             + "误抓的词不要写。只抄已知角色，新人就永远进不来。"},
-        ], temperature=0.2, reasoning="low")   # 这是判断活，不需要深度思考
-    except Exception:
-        return 0
-    got, blocks = parse_state_reply(raw)
-    _extra = []
-    # 模型在「键：值」的格式里只会照抄已知角色，新人物一次也没写进去过。
+        {"role": "user", "content": "【已知角色】%s" % "、".join(names)
+         + chr(10) + "【上一轮的场景】" + scene
+         + chr(10) + "【已知角色的状态】" + chr(10) + now
+         + chr(10) + ("【这套键】" + "、".join(keys) if keys else "【这套键】没设，只写「状态：一句话」")
+         + chr(10) + "【这一轮正文】" + chr(10) + body[:4000]
+         + (chr(10) + "【正文里挑出来的名字】" + "、".join(cand) if cand else "")
+         + chr(10) + "【提醒】上面那份是已知的，不是全部。"
+         + "【正文里挑出来的名字】是本地粗挑的，里面有真名也有误抓的词。"
+         + "这一轮真正在场、又不是已知角色的人，照原样写进在场——他们会被补成新角色；"
+         + "误抓的词不要写。只抄已知角色，新人就永远进不来。"},
+    ]
+
+
+def _ask_written_names(body, names):
+    """模型在「键：值」的格式里只会照抄已知角色，新人物一次也没写进去过。"""
     # 所以有候选时再轻问一次：这段正文里被写到的人是谁。注意别问成
     # 「不在名单里的人是谁」——它会认定新名字就是名单里那个人，答「无」。
     # 只问「正文里都有谁」，差集在本地做。没有候选就不问，省掉这次调用。
-    if cand:
-        try:
-            who = model_text([
-                {"role": "system", "content": "只回答名字，一行一个。不要解释，不要标点，不要编号。"},
-                {"role": "user", "content": "【正文】" + chr(10) + body[:2000]
-                 + chr(10) + "这段正文里被写到的人叫什么？照正文里的写法，一行一个。"
-                 + "正文里没写名字的人不要编；一个人都没有就写「无」。"},
-            ], temperature=0.1, reasoning="none")
-        except Exception:
-            who = ""
-        for line in (who or "").splitlines():
-            nm = line.strip().strip("。、,， .·-")
-            if nm and nm != "无" and nm not in names and nm not in _extra and looks_like_name(nm):
-                _extra.append(nm)
-    st = sess.get("status")
-    if not isinstance(st, dict):
-        st = sess["status"] = {}
-    book = {c["name"]: c for c in chars}
+    try:
+        who = model_text([
+            {"role": "system", "content": "只回答名字，一行一个。不要解释，不要标点，不要编号。"},
+            {"role": "user", "content": "【正文】" + chr(10) + body[:2000]
+             + chr(10) + "这段正文里被写到的人叫什么？照正文里的写法，一行一个。"
+             + "正文里没写名字的人不要编；一个人都没有就写「无」。"},
+        ], temperature=0.1, reasoning="none")
+    except Exception:
+        who = ""
+    extra = []
+    for line in (who or "").splitlines():
+        nm = line.strip().strip("。、,， .·-")
+        if nm and nm != "无" and nm not in names and nm not in extra and looks_like_name(nm):
+            extra.append(nm)
+    return extra
+
+
+def _known_state_names(value, book, me):
+    out = []
+    for x in re.split(r"[,，、\s]+", value or ""):
+        nm = x.strip()[:24]
+        if not nm or nm in ("无", "-", "空", "none") or nm in out:
+            continue
+        if nm and nm not in ("无", "-", "空", "none") and (nm in book or nm == me) and nm not in out:
+            out.append(nm)
+    return out
+
+
+def _apply_state_status(sess, st, got, names, chars, book, extra):
     n = 0
     me = (role_labels(sess)[0] or "").strip()
-
-    def _names(value):
-        out = []
-        for x in re.split(r"[,，、\s]+", value or ""):
-            nm = x.strip()[:24]
-            if not nm or nm in ("无", "-", "空", "none") or nm in out:
-                continue
-            if nm and nm not in ("无", "-", "空", "none") and (nm in book or nm == me) and nm not in out:
-                out.append(nm)
-        return out
-
     # 模型没给这个键就别动：已经对的名单不能被清空
-    on = _names(got.get("present")) if "present" in got else None
-    off = _names(got.get("away")) if "away" in got else None
+    on = _known_state_names(got.get("present"), book, me) if "present" in got else None
+    off = _known_state_names(got.get("away"), book, me) if "away" in got else None
     # 主角永远在场：他去哪儿由自己定，不能被这份名单判离场。
     # 只在真填了名字时才补，不把「用户角色」这种占位词写进去
     _me_name = (sess.get("user_name") or "").strip()
@@ -596,8 +573,8 @@ def refresh_states(sess, text):
         off = [x for x in off if x != _me_name]
     # _names 只认已知角色（挡路人占名额），所以新人在它之后单独并进来：
     # 这些名字是模型单独确认过「正文里写到了」的人。
-    if on is not None and _extra:
-        on = on + [x for x in _extra if x not in on]
+    if on is not None and extra:
+        on = on + [x for x in extra if x not in on]
     if on is not None and (st.get("present") or []) != on:
         st["present"] = on
         n += 1
@@ -624,6 +601,11 @@ def refresh_states(sess, text):
     if place and not (st.get("location") or "").strip():
         st["location"] = place
         n += 1
+    return n
+
+
+def _apply_state_blocks(st, book, keys, blocks):
+    n = 0
     chars_book = st.get("chars")
     if not isinstance(chars_book, dict):
         chars_book = {}
@@ -668,6 +650,49 @@ def refresh_states(sess, text):
             c["state"] = v[:120]
             n += 1
         c["history"] = ((c.get("history") or []) + [v[:120]])[-CHARACTER_HISTORY_KEEP:]
+    return n
+
+
+def refresh_states(sess, text):
+    """正文写完之后再过一遍角色状态。
+
+    指望模型自己在正文里补【变化】靠不住：实测二十几个角色只写了两三个。
+    主输出要顾文笔，这件事单独给它一次调用，只做这一件。
+    失败了就当没发生：状态是锦上添花，不能因为它弄丢这一轮正文。
+    """
+    chars = [c for c in ensure_characters(sess) if (c.get("name") or "").strip()]
+    body = (text or "").strip()
+    if not chars or not body:
+        return 0
+    names = [c["name"] for c in chars]
+    now = chr(10).join("%s：%s" % (c["name"], _state_brief(c) or "（未记录）")
+                       for c in chars)
+    # 把上一轮的场景也给它：没有基准它就会把所有人都算在现场
+    st0 = sess.get("status") or {}
+    scene = "%s；地点：%s" % (
+        "、".join(str(x) for x in (st0.get("present") or [])) or "（未记录）",
+        (st0.get("location") or st0.get("place") or "（未记录）"))
+    # 主角也算已知，免得被当成新人反复推给模型
+    _me = (role_labels(sess)[0] or "").strip()
+    cand = _unknown_names(body, set(names) | {_me}, 8)
+    # 这套键是本对话共用的，得在写入之前算：本轮写进去的键不能反过来当依据。
+    # 传 chars 而不是让函数自己再取一遍——它一取就重建，下面写进去的全丢
+    keys = session_state_keys(sess, chars)
+    try:
+        raw = model_text(_state_prompt(names, scene, now, keys, body, cand),
+                         temperature=0.2, reasoning="low")   # 这是判断活，不需要深度思考
+    except Exception:
+        return 0
+    got, blocks = parse_state_reply(raw)
+    _extra = []
+    if cand:
+        _extra = _ask_written_names(body, names)
+    st = sess.get("status")
+    if not isinstance(st, dict):
+        st = sess["status"] = {}
+    book = {c["name"]: c for c in chars}
+    n = _apply_state_status(sess, st, got, names, chars, book, _extra)
+    n += _apply_state_blocks(st, book, keys, blocks)
     return n
 
 def apply_change(sess, data):
@@ -1257,6 +1282,43 @@ def parse_lore_batch(text):
         out.append({"keys": keys, "content": body})
     return out
 
+def _reclaim_last_line(result, known, narrator_parts):
+    """最后一个人的段里常常被模型塞了别人：主角的动作和台词、
+    第三个人的话（甚至忘了写右括号）。按空行切开认领：
+    以【已知名】开头的归那个人，其余全归旁白——旁白再次也比贴错人强。
+    """
+    if not result["lines"]:
+        return
+    last = result["lines"][-1]
+    parts = [x.strip() for x in re.split(r"\n\s*\n", last["text"]) if x.strip()]
+    keep = parts[:1]
+    for seg in parts[1:]:
+        m2 = re.match(r"^【\s*([^】\n]{1,12})", seg)
+        owner = m2.group(1).strip() if m2 else ""
+        if owner:
+            # 模型忘了写右括号：【唐糖心里咚嗖一下…一直到行尾
+            # 没有】，切出来的就不只是名字。认名字开头就行。
+            for nm in sorted(known, key=len, reverse=True):
+                if owner.startswith(nm):
+                    owner = nm
+                    break
+        if not owner and seg.startswith(("他", "她")):
+            # 以第三人称接着写：指的是她自己，继续算她的
+            keep.append(seg)
+            continue
+        if owner and (owner in known or is_character_slot(owner)):
+            seg = re.sub(r"^【\s*[^】\n]{1,12}", "", seg, count=1).strip()
+            # 并回已有的同名段：同一个人不在一轮里占两个气泡
+            same = next((x for x in result["lines"] if x["speaker"] == owner), None)
+            if same is not None:
+                same["text"] += (chr(10) * 2) + seg
+            else:
+                result["lines"].append({"speaker": owner, "text": seg})
+        else:
+            narrator_parts.append(seg)
+    last["text"] = (chr(10) * 2).join(keep).strip()
+
+
 def parse_turn(text, speaker="", names=None):
     """拆出旁白和每个角色的发言。
 
@@ -1320,38 +1382,7 @@ def parse_turn(text, speaker="", names=None):
             # 认不出的人名（模型临时起意写的路人）也别丢，当旁白接着写
             narrator_parts.append("%s%s" % (m.group(0), body))
 
-    # 最后一个人的段里常常被模型塞了别人：主角的动作和台词、
-    # 第三个人的话（甚至忘了写右括号）。按空行切开认领：
-    # 以【已知名】开头的归那个人，其余全归旁白——旁白再次也比贴错人强。
-    if result["lines"]:
-        last = result["lines"][-1]
-        parts = [x.strip() for x in re.split(r"\n\s*\n", last["text"]) if x.strip()]
-        keep = parts[:1]
-        for seg in parts[1:]:
-            m2 = re.match(r"^【\s*([^】\n]{1,12})", seg)
-            owner = m2.group(1).strip() if m2 else ""
-            if owner:
-                # 模型忘了写右括号：【唐糖心里咚嗖一下…一直到行尾
-                # 没有】，切出来的就不只是名字。认名字开头就行。
-                for nm in sorted(known, key=len, reverse=True):
-                    if owner.startswith(nm):
-                        owner = nm
-                        break
-            if not owner and seg.startswith(("他", "她")):
-                # 以第三人称接着写：指的是她自己，继续算她的
-                keep.append(seg)
-                continue
-            if owner and (owner in known or is_character_slot(owner)):
-                seg = re.sub(r"^【\s*[^】\n]{1,12}", "", seg, count=1).strip()
-                # 并回已有的同名段：同一个人不在一轮里占两个气泡
-                same = next((x for x in result["lines"] if x["speaker"] == owner), None)
-                if same is not None:
-                    same["text"] += (chr(10) * 2) + seg
-                else:
-                    result["lines"].append({"speaker": owner, "text": seg})
-            else:
-                narrator_parts.append(seg)
-        last["text"] = (chr(10) * 2).join(keep).strip()
+    _reclaim_last_line(result, known, narrator_parts)
     result["narrator"] = (chr(10) * 2).join(p for p in narrator_parts if p).strip()
     result["line"] = result["lines"][0]["text"] if result["lines"] else result["narrator"]
     if result["lines"]:

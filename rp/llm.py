@@ -142,6 +142,68 @@ def iter_sse_parts(resp, usage=None):
         if content or reasoning:
             yield content, reasoning
 
+def _retry_messages(messages, last_error):
+    """带上一轮失败原因的消息副本。"""
+    msgs = [dict(m) for m in messages]
+    for _m in reversed(msgs):
+        if _m.get("role") == "user":
+            _m["content"] = ((_m.get("content") or "")
+                             + chr(10) + chr(10) + "（上一次没通过：%s。"
+                             "这次直接写正文，不要复述任务要求，不要自问自答。）" % last_error)
+            break
+    return msgs
+
+
+def _stream_attempt(resp, usage, with_reasoning, should_stop, collected, reasonings):
+    """读一次流式响应；返回 True 表示用户喊停，这一轮到此为止。"""
+    think_chars = 0
+    content_chars = 0
+    # 循环变量不能叫 reasoning：那会盖掉同名的函数参数（调用方指定的
+    # 思考档位 low/none）。盖掉之后重试时就把上一段的思考正文当成档位
+    # 发出去，模型不吐思考时又退化成空串，档位就此丢失
+    for content, rea in iter_sse_parts(resp, usage):
+        # 用户喊停就立刻走人。不这么做的话线程会一直把整段读完，
+        # busy 挂在那儿，界面上说"在后台生成"，最后还把完整的一段
+        # 当成半截存下来——用户点了停止，回头却多出一整轮。
+        if should_stop and should_stop():
+            try:
+                resp.close()      # 上游还在吐，主动断掉，别等它写完
+            except Exception:
+                pass
+            yield {"type": "stopped"}
+            return True
+        if rea:
+            reasonings.append(rea)
+            if with_reasoning:
+                think_chars += len(rea)
+                yield {"type": "thinking", "chars": think_chars}
+        if content:
+            collected.append(content)
+            content_chars += len(content)
+            yield {"type": "delta", "content": content, "chars": content_chars}
+    return False
+
+
+def _output_problem(last_raw, reasonings, min_chars, validate):
+    """内容不合格就返回原因；合格返回空串。"""
+    # 不能拿 reasoning 顶替正文。推理模型的 reasoning 是草稿——
+    # 「用户要求写角色卡，我需要……任务说……」，它不是结果。
+    # 预算不够时正文会是空的，那时候该重试，不该把草稿存进设定。
+    if not last_raw:
+        return ("模型只输出了思考，没有正文"
+                if reasonings else "模型返回空内容")
+    # 量长度要剥掉状态行：二十字正文配一百字 [[在场：…]]，
+    # 按原文长度算就合格了，短回复被放过去。这里只影响判定，
+    # 不动 last_raw——下游 parse_turn 还要从里面读状态
+    if min_chars and len(strip_status_leaks(last_raw)) < min_chars:
+        return "输出过短"
+    if validate:
+        problem = validate(last_raw)
+        if problem:
+            return problem
+    return ""
+
+
 def completion_events(messages, base_temp, max_attempts, min_chars=0,
                       extra=None, validate=None, with_reasoning=False,
                       reasoning=None, should_stop=None):
@@ -166,19 +228,11 @@ def completion_events(messages, base_temp, max_attempts, min_chars=0,
         collected = []
         reasonings = []
         usage = {}
-        think_chars = 0
-        content_chars = 0
         # 重试光调温度不够：模型不知道上次错在哪，会用同样的方式再错一遍。
         # 把失败原因写回最后一条用户消息，等于把返工理由摆在它眼前。
         msgs = messages
         if attempt > 1 and last_error:
-            msgs = [dict(m) for m in messages]
-            for _m in reversed(msgs):
-                if _m.get("role") == "user":
-                    _m["content"] = ((_m.get("content") or "")
-                                     + chr(10) + chr(10) + "（上一次没通过：%s。"
-                                     "这次直接写正文，不要复述任务要求，不要自问自答。）" % last_error)
-                    break
+            msgs = _retry_messages(messages, last_error)
         resp = None
         try:
             resp = model_call(
@@ -191,29 +245,10 @@ def completion_events(messages, base_temp, max_attempts, min_chars=0,
             if resp.status_code != 200:
                 last_error = "接口返回 %s" % resp.status_code
                 continue
-            # 循环变量不能叫 reasoning：那会盖掉同名的函数参数（调用方指定的
-            # 思考档位 low/none）。盖掉之后重试时就把上一段的思考正文当成档位
-            # 发出去，模型不吐思考时又退化成空串，档位就此丢失
-            for content, rea in iter_sse_parts(resp, usage):
-                # 用户喊停就立刻走人。不这么做的话线程会一直把整段读完，
-                # busy 挂在那儿，界面上说"在后台生成"，最后还把完整的一段
-                # 当成半截存下来——用户点了停止，回头却多出一整轮。
-                if should_stop and should_stop():
-                    try:
-                        resp.close()      # 上游还在吐，主动断掉，别等它写完
-                    except Exception:
-                        pass
-                    yield {"type": "stopped"}
-                    return
-                if rea:
-                    reasonings.append(rea)
-                    if with_reasoning:
-                        think_chars += len(rea)
-                        yield {"type": "thinking", "chars": think_chars}
-                if content:
-                    collected.append(content)
-                    content_chars += len(content)
-                    yield {"type": "delta", "content": content, "chars": content_chars}
+            stopped = yield from _stream_attempt(
+                resp, usage, with_reasoning, should_stop, collected, reasonings)
+            if stopped:
+                return
         except RuntimeError as exc:
             # 地址 / Key 没配好：重试没有意义，直接报给用户
             yield {"type": "error", "attempts": attempt,
@@ -232,24 +267,10 @@ def completion_events(messages, base_temp, max_attempts, min_chars=0,
                     pass
 
         last_raw = strip_thinking("".join(collected)).strip()
-        # 不能拿 reasoning 顶替正文。推理模型的 reasoning 是草稿——
-        # 「用户要求写角色卡，我需要……任务说……」，它不是结果。
-        # 预算不够时正文会是空的，那时候该重试，不该把草稿存进设定。
-        if not last_raw:
-            last_error = ("模型只输出了思考，没有正文"
-                          if reasonings else "模型返回空内容")
+        problem = _output_problem(last_raw, reasonings, min_chars, validate)
+        if problem:
+            last_error = problem
             continue
-        # 量长度要剥掉状态行：二十字正文配一百字 [[在场：…]]，
-        # 按原文长度算就合格了，短回复被放过去。这里只影响判定，
-        # 不动 last_raw——下游 parse_turn 还要从里面读状态
-        if min_chars and len(strip_status_leaks(last_raw)) < min_chars:
-            last_error = "输出过短"
-            continue
-        if validate:
-            problem = validate(last_raw)
-            if problem:
-                last_error = problem
-                continue
         yield {"type": "final", "text": last_raw, "attempts": attempts_used,
                "usage": usage,
                # 思考过程只给界面看，不进上下文；调用方需要时从 final 拿。
