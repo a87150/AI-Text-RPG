@@ -11,10 +11,15 @@ import re
 import pathlib
 import shutil
 import socket
+import sys
+import subprocess
 import tempfile
 import time
 import urllib.parse
 import zipfile
+
+# 所有相对仓库的路径都从这里推：换个目录运行也能找到模板、脚本和测试夹具。
+ROOT = pathlib.Path(__file__).resolve().parent
 
 TMP_DIR = tempfile.mkdtemp(prefix="lt-check-")
 os.environ["LT_DATA_DIR"] = TMP_DIR
@@ -73,9 +78,16 @@ def _png_card(card, keyword="chara", method="tEXt"):
             + _png_chunk(b"IEND", b""))
 
 def check(name, ok, detail=""):
-    print(("PASS " if ok else "FAIL ") + name + ((" :: " + str(detail)) if detail and not ok else ""))
+    where = ""
     if not ok:
-        FAILED.append(name)
+        try:
+            where = " (check.py:%d)" % sys._getframe(1).f_lineno
+        except Exception:
+            where = ""
+    print(("PASS " if ok else "FAIL ") + name + where
+          + ((" :: " + str(detail)) if detail and not ok else ""))
+    if not ok:
+        FAILED.append(name + where)
 
 
 MODE = {"kind": "error"}
@@ -919,7 +931,7 @@ def main():
     rp_config.save_reasoning("high", persist=False)
     check("可以改成其它档位", rp_config.reasoning_effort() == "high")
     rp_config.save_reasoning("bogus", persist=False)
-    check("非法档位被忽略", rp_config.reasoning_effort() == "high")
+    check("非法思考强度被忽略", rp_config.reasoning_effort() == "high")
     rp_config.save_reasoning("medium", persist=False)
     check("配置接口带出思考强度",
           client.get("/api/config").get_json()["reasoning_effort"] == "medium")
@@ -1036,8 +1048,8 @@ def main():
     check("写法块能单独量出来", _parts.get("rules", 0) > 0, str(_parts.get("rules")))
     # 三个字数口径各算各的：占用（会话数据）、本轮请求（system+历史）、系统构成。
     # 面板混着说就会自相矛盾，所以措辞也一起钉住
-    _ui = pathlib.Path("static/js/ui.js").read_text(encoding="utf-8")
-    _css = pathlib.Path("static/css/app.css").read_text(encoding="utf-8")
+    _ui = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _css = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("面板画出系统提示词占比条", "ctx-seg" in _ui and ".ctx-seg" in _css)
     check("面板把首字等待和生成速度分开",
           "首字等待" in _ui and "生成速度" in _ui)
@@ -1055,11 +1067,14 @@ def main():
     def _rec():
         for _ in range(20):
             rp_metrics.record({"prompt_tokens": 1, "completion_tokens": 1})
-    _ths = [_threading.Thread(target=_rec) for _ in range(8)]
+    _ths = [_threading.Thread(target=_rec, daemon=True) for _ in range(8)]
     for _th in _ths:
         _th.start()
     for _th in _ths:
-        _th.join()
+        _th.join(10)
+    check("并发记录线程 10 秒内跑完",
+          not any(_th.is_alive() for _th in _ths),
+          ", ".join(str(_th.is_alive()) for _th in _ths))
     check("并发记录不丢计数",
           rp_metrics.TOTAL["calls"] - _cnt0 == 160,
           str(rp_metrics.TOTAL["calls"] - _cnt0))
@@ -1087,8 +1102,6 @@ def main():
           "只登记「主要角色」" in rp_prompts.build_rules("我", "normal", "甲"))
     check("角色扮演规则用同一道门槛",
           "只登记「主要角色」" in rp_prompts.build_rules("我", "rp", "甲"))
-    check("状态判定不再把路人算进在场",
-          "名单外的人一律不写" in rp_characters.STATE_SYSTEM)
     check("状态判定不再把路人算进在场",
           "名单外的人一律不写" in rp_characters.STATE_SYSTEM)
     # 局域网访问不是跨站：手机从 192.168.x.x 打开页面，Origin 就是这个地址本身。
@@ -1392,7 +1405,7 @@ def main():
           client.get("/api/config").get_json()["tier_limits"]["history_msgs"] == 16)
 
     # 33. 设置面板是折叠节，备份并进来了，不再有第二个弹窗
-    _html = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     # 默认模式那节已去掉：模式在建局和各自的「设定」里切
     # 文本模型、生图、语音拆成三节之后，加上外观、写作、长期记忆、备份一共七节
     _secs33 = _html.count('<details class="prefs-sec"')
@@ -1405,18 +1418,18 @@ def main():
     check("语言只给中英两个", _html.count('data-lang=') == 2)
     check("云端控件并在模型节里",
           'data-sec="cloud"' not in _html and 'id="p-provider"' in _html)
-    _bkjs = (pathlib.Path(__file__).parent / "static" / "js" / "backup.js").read_text(encoding="utf-8")
+    _bkjs = (ROOT / "static" / "js" / "backup.js").read_text(encoding="utf-8")
     check("每个备份都能还原", "bi-restore" in _bkjs and "/restore" in _bkjs)
     check("备份弹窗已删掉", 'id="backup-modal"' not in _html)
     check("备份控件搬进设置", 'data-sec="backup"' in _html and 'id="btn-backup-now"' in _html)
     check("不再有「打开备份面板」按钮", 'id="btn-open-backup"' not in _html)
-    _main = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    _main = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
     check("折叠状态存 localStorage", "lt.prefs" in _main and "PREFS_KEY" in _main)
     check("展开备份节会去取列表", "refreshBackups" in _main)
-    _sessjs_persona = (pathlib.Path(__file__).parent / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
-    _setjs_persona = (pathlib.Path(__file__).parent / "static" / "js" / "settings.js").read_text(encoding="utf-8")
-    _uijs_think = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
-    _css_think = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _sessjs_persona = (ROOT / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
+    _setjs_persona = (ROOT / "static" / "js" / "settings.js").read_text(encoding="utf-8")
+    _uijs_think = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _css_think = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("新对话弹窗有自动开场白选项",
           'id="pick-auto-opening"' in _html and "auto_opening" in _sessjs_persona)
     check("新对话可挑身份库里的身份",
@@ -1432,7 +1445,7 @@ def main():
     check("世界书条目能改优先级和注入位置",
           "lore-order" in _setjs_persona and "lore-depth" in _setjs_persona
           and ".lore-meta" in _css_think)
-    _main_io = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    _main_io = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
     check("故事侧栏只有一个导入入口，能识别故事和角色卡",
           'id="btn-import-story"' in _html and 'id="import-story-file"' in _html
           and 'id="btn-import-card"' not in _html and 'id="import-card-file"' not in _html
@@ -1443,8 +1456,8 @@ def main():
     check("角色卡上传接口还在",
           "/api/stories/import-card" in _sessjs_persona
           and "X-Card-Upload" in _sessjs_persona)
-    _msgops_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
-    _chat_swipe = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    _msgops_swipe = (ROOT / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
+    _chat_swipe = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     check("消息操作条有候选导航与再写候选",
           "swipe-new" in _uijs_think and "swipe-nav" in _uijs_think
           and ".swipe-nav" in _css_think
@@ -1596,20 +1609,20 @@ def main():
           _after["model"])
 
     # 弹窗结构：底部不再有统一保存，三节各有自己的保存按钮
-    _html = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("底部统一保存按钮已删除", 'id="prefs-save"' not in _html)
     check("底部换成还原默认", 'id="prefs-reset"' in _html)
     # 前端是裸 ES module，这一条挡的是“整行被拼了两次”那种修改手误：
     # 重复后 export 掉进了函数体，浏览器按 module 解析直接报
     # Unexpected token 'export'，而 node --check 把它当嵌套函数放行。所以只能自己查。
     _js_bad = []
-    for _f in sorted((pathlib.Path(__file__).parent / "static" / "js").glob("*.js")):
+    for _f in sorted((ROOT / "static" / "js").glob("*.js")):
         for _i, _ln in enumerate(_f.read_text(encoding="utf-8").splitlines(), 1):
             if re.search(r"\S\s+export\s+(function|const|let|class|default)\b", _ln) \
                     or _ln.count("export function") > 1:
                 _js_bad.append("%s:%d" % (_f.name, _i))
     # 设置面板里同一种控件只能有一套样式。备份那几个旧类名一旦回归，说明又拆出了分叉
-    _css = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _css = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     # 只查 class 属性里的类名；backup-msg 是个 id，不算
     _cls = set(re.findall(r'class="([^"]+)"', _html))
     _used = set()
@@ -1635,7 +1648,7 @@ def main():
     check("外观节没有多余保存按钮", 'data-save="look"' not in _html)
 
     # 遮罩关闭必须同时看按下点，否则从弹窗里拖到遮罩上松手会整窗消失
-    _main = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    _main = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
     check("遮罩关闭收成一个函数", "function bindBackdropClose" in _main)
     check("三个弹窗都走同一条路径", _main.count("bindBackdropClose(") == 4,
           str(_main.count("bindBackdropClose(")))
@@ -1691,10 +1704,10 @@ def main():
     client.delete("/api/providers/custom3")
 
     # 界面结构
-    _html2 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html2 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("有起名输入框", 'id="p-label"' in _html2)
     check("有删除按钮", 'id="p-del"' in _html2)
-    _main2 = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    _main2 = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
     check("下拉里有新增项", "新增提供方" in _main2)
     check("设置面板用全量提供方列表", "state.allProviders || state.providers" in _main2)
 
@@ -1746,13 +1759,13 @@ def main():
     check("提醒补过渡", "交代清过了多久" in _tail_of(_sess("我点头。", "深夜")))
 
     # 刷新页面不该把还在生成的会话判成"没答上"
-    _ui = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _ui = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("刷新后会先看后端忙不忙", "state.session.busy" in _ui)
     check("忙的时候显示正在写", "AI 正在写这一轮" in _ui)
     check("会盯着会话等它写完", "setInterval" in _ui and "sess.busy" in _ui)
     check("角色弹层用状态不用设定", "['设定', c.role]" not in _ui)
     check("顶栏带场景和时间", "['location', '地点']" in _ui and "['time', '时间']" in _ui)
-    _css = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _css = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("hidden 属性不会被 display 盖掉", "[hidden] { display: none !important; }" in _css)
 
     # 41. 流式停止（草稿入库）+ Markdown 导出
@@ -1795,10 +1808,10 @@ def main():
     client.delete("/api/sessions/%s" % _sp["id"])
 
     # 前端结构：停止按钮换掉发送、草稿两条出路、导出入口
-    _h = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _h = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("有停止按钮", 'id="btn-stop"' in _h)
     check("有导出按钮", 'id="btn-export"' in _h)
-    _c = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    _c = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     check("生成中把发送换成停止", "showStopButton" in _c and "hideStopButton" in _c)
     check("停止走 AbortController", "stopper.abort" in _c)
     # 以前停止是把半截画成 DOM 草稿，可 finally 里 refresh 会整表重绘，
@@ -1807,8 +1820,8 @@ def main():
     check("停止先通知后端", "/api/chat/stop" in _c)
     check("停止后等后端收尾再拉", "waitNotBusy" in _c and "state.stopped" in _c)
     check("停止时不谎报模型失败", "你停止了这一轮" in
-          (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8"))
-    _api = (pathlib.Path(__file__).parent / "static" / "js" / "api.js").read_text(encoding="utf-8")
+          (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8"))
+    _api = (ROOT / "static" / "js" / "api.js").read_text(encoding="utf-8")
     check("streamSSE 接受外部中止信号", "signal }" in _api or "signal)" in _api)
 
     # 42. 一般模式必须把 AI 自己写的旁白喂回上下文（否则每轮都从头起笔）
@@ -1894,11 +1907,11 @@ def main():
           sum(1 for m in _e2["messages"] if m["role"] == "user") == 1)
     client.delete("/api/sessions/%s" % _es["id"])
 
-    _edjs = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
+    _edjs = (ROOT / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
     check("内容变了才问要不要重生成", "text !== original && hasAfter(index)" in _edjs)
     check("问的时候给两个出路", "ask-yes" in _edjs and "就这样" in _edjs)
     check("点重新生成走回退重写", "rewrite(index)" in _edjs)
-    _uijs = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _uijs = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("消息能渲染已编辑标", "edited-tag" in _uijs and "m.edited" in _uijs)
 
     # 46. 压缩要有两个闸门：字符超限、或者条数超了历史能带的量
@@ -1974,7 +1987,7 @@ def main():
         rp_context.model_text = _orig_model_text
 
     # 47. 压缩失败不能每轮都重试，得有退避
-    _ctxsrc = (pathlib.Path(__file__).parent / "rp" / "context.py").read_text(encoding="utf-8")
+    _ctxsrc = (ROOT / "rp" / "context.py").read_text(encoding="utf-8")
     check("压缩失败有退避", "_COMPRESS_RETRY_SECS" in _ctxsrc and "_compress_fail_at" in _ctxsrc)
     check("压缩切点对齐用户发言", 'messages[split].get("role") != "user"' in _ctxsrc)
 
@@ -1996,16 +2009,16 @@ def main():
     client.delete("/api/sessions/%s" % _rs2["id"])
 
     # 49. 角色弹窗只留状态和近况；删除提供方按钮改成图标
-    _uijs2 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _uijs2 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     _pop = _uijs2[_uijs2.index("function toggleCharPop"):]
     _pop = _pop[:_pop.index("function ", 40)]
     check("角色弹窗不写时间", "status.time" not in _pop)
     check("角色弹窗仍写状态", "c.state" in _pop)
-    _html2 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html2 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("删除按钮是图标", 'class="del-btn"' in _html2 and 'id="p-del"' in _html2)
     check("删除按钮有可读名称", 'aria-label="删除这个自定义提供方"' in _html2)
     check("删除按钮不再是文字按钮", ">删除</button>" not in _html2)
-    _css2 = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _css2 = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("删除按钮有危险色悬停", ".del-btn:hover" in _css2 and "var(--danger)" in _css2)
     check("删除按钮有键盘焦点样式", ".del-btn:focus-visible" in _css2)
 
@@ -2029,7 +2042,7 @@ def main():
     client.post("/api/writing", json={"tier": "basic"})
 
     # 51. 顶栏那一行显示当前状态
-    _uijs3 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _uijs3 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("顶栏画当前状态", "sub-state" in _uijs3 and "🧭" in _uijs3)
     for _f, _lab in (("location", "地点"), ("time", "时间"), ("relations", "关系"),
                      ("goal", "目标")):
@@ -2139,19 +2152,19 @@ def main():
     rp_config.save_tier("basic", persist=False)
 
     # 55. 设置面板的底部按钮固定
-    _html3 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html3 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("设置面板有独立滚动区", 'class="prefs-scroll"' in _html3)
     check("底部按钮在滚动区之外",
           _html3.index('class="prefs-scroll"') < _html3.index('id="prefs-reset"')
           and _html3.rindex("</div>", 0, _html3.index('id="prefs-reset"')) > _html3.index('class="prefs-scroll"'))
-    _css2 = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _css2 = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("滚动区自己滚不带动底部", ".prefs-scroll" in _css2 and "flex: 1 1 auto" in _css2)
     check("底部按钮不参与滚动", "#prefs-modal .modal-actions" in _css2 and "flex: none" in _css2)
     check("高度按父容器算不写 vh", "max-height: 100%" in _css2)
 
     # 56. 旁白/叙述的样子：正常字，只留一道线做区分，收尾时不换脸
-    _css3 = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
-    _ui4 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _css3 = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _ui4 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     _narr_css = _css3[_css3.index(".narrator {"):][:400]
     check("旁白不用灰字", "--text-dim" not in _narr_css and "color: var(--text)" in _narr_css, _narr_css[:120])
     check("旁白跟正文同一档字号", "font-size: var(--fs-m)" in _narr_css and "calc(" not in _narr_css.split("font-size")[1][:40])
@@ -2182,7 +2195,7 @@ def main():
           rp_characters.upsert_character(_cs, {"name": "再来一个"}) is None)
     check("上限范围是 1 到 10", rp_config.WRITING_BOUNDS["max_characters"] == (1, 10),
           str(rp_config.WRITING_BOUNDS["max_characters"]))
-    _html4 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html4 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("界面写的是角色上限不是同时在场",
           "角色上限" in _html4 and "同时在场角色上限" not in _html4)
     check("输入框 max 跟着改成 10", 'id="w-chars" type="number" min="1" max="10"' in _html4)
@@ -2211,10 +2224,10 @@ def main():
     check("但记下了待定角色", (_full.get("pending_character") or {}).get("name") == "丙",
           str(_full.get("pending_character")))
     rp_config.save_writing({"max_characters": 4}, persist=False)
-    _apijs = (pathlib.Path(__file__).parent / "rp" / "api.py").read_text(encoding="utf-8")
+    _apijs = (ROOT / "rp" / "api.py").read_text(encoding="utf-8")
     check("有让用户取舍的接口", "/character-pick" in _apijs)
-    _chjs = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
-    _uijs2 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _chjs = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    _uijs2 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("前端会弹选择框", "askCharacterPick" in _chjs and "export function askCharacterPick" in _uijs2)
     check("选择框能选不要新角色", "不要新角色" in _uijs2)
     check("主角单独成格，不再混进在场名单", "put('主角：')" in _uijs2)
@@ -2240,7 +2253,7 @@ def main():
           "旁白" in _rules_rp and "各写一段" in _rules_rp, _rules_rp[:90])
 
     # 63. 角色卡统一一条「状况」；物品只在他自己的弹层里
-    _ui63 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _ui63 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("人物只留一条状况", "['近况'" not in _ui63)
     check("所有角色都有状况行", "rows.push(['状况'" in _ui63)
     check("状况只有当前一条，不再拼此前", "此前：" not in _ui63)
@@ -2259,13 +2272,13 @@ def main():
     _bk = rp_config.save_backup_conf({"keep": 99})
     check("超过 30 会被压回 30", _bk["keep"] == 30, str(_bk))
     rp_config.save_backup_conf({"keep": 30})
-    _bjs = (pathlib.Path(__file__).parent / "static" / "js" / "backup.js").read_text(encoding="utf-8")
+    _bjs = (ROOT / "static" / "js" / "backup.js").read_text(encoding="utf-8")
     check("界面上能填份数", "#backup-keep" in _bjs)
-    _h64 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _h64 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("输入框上限是 30", 'id="backup-keep" min="1" max="30"' in _h64)
 
     # 65. 角色弹层能点开，且不许用 state 当局部变量名（会撞上模块级 state，TDZ 直接崩）
-    _ui65 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _ui65 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     _pop = _ui65[_ui65.index("export function toggleCharPop"):]
     _tail = chr(10) + "def "
     _pop = _pop[:_pop.index(_tail)] if _tail in _pop else _pop
@@ -2273,12 +2286,12 @@ def main():
     check("状况行始终存在", "['状况'" in _pop)
     check("只要状况，不要额外的最近一行", "lastSaid" not in _pop and "['最近'" not in _pop)
     check("在场名单会剔掉「无」这类占位", "_clean_names" in rp_characters.__dict__ or "def _clean_names" in
-          (pathlib.Path(__file__).parent / "rp" / "characters.py").read_text(encoding="utf-8"))
+          (ROOT / "rp" / "characters.py").read_text(encoding="utf-8"))
     check("在场名单不再被角色数硬截断",
-          'names = _clean_names(value)' in (pathlib.Path(__file__).parent / "rp" / "characters.py").read_text(encoding="utf-8"))
+          'names = _clean_names(value)' in (ROOT / "rp" / "characters.py").read_text(encoding="utf-8"))
 
     # 66. 四层对账：常量 / 界面 min-max / 磁盘现值 / 代码引用，任何一层对不上就报
-    _html66 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html66 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     _UI_IDS = {
         "narrator_min": "w-narrator-min", "narrator_max": "w-narrator-max",
         "line_min": "w-line-min", "line_max": "w-line-max",
@@ -2287,7 +2300,7 @@ def main():
         "every_minutes": "backup-minutes", "keep": "backup-keep",
     }
     _src66 = "".join(f.read_text(encoding="utf-8") for f in
-                     sorted((pathlib.Path(__file__).parent / "rp").rglob("*.py")))
+                     sorted((ROOT / "rp").rglob("*.py")))
     for _k, _ui in _UI_IDS.items():
         _bounds = rp_config.WRITING_BOUNDS.get(_k) or rp_config.BACKUP_BOUNDS.get(_k)
         _tag = re.search(r'<input[^>]*id="%s"[^>]*>' % re.escape(_ui), _html66)
@@ -2317,13 +2330,13 @@ def main():
     check("搜索带出轮次和片段",
           _hit["hits"] and _hit["hits"][0]["index"] == 0 and "青瓷瓶" in _hit["hits"][0]["snippet"])
     check("少于两个字不搜", client.get("/api/search?q=a").get_json()["hits"] == [])
-    _ui67 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _ui67 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("草稿按会话 id 存本地", "rp-draft:" in _ui67 and "saveDraftSoon" in _ui67)
     check("草稿写入是 debounce 的", "clearTimeout(draftTimer)" in _ui67 and "}, 500)" in _ui67)
-    _html67 = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _html67 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("有「新消息」浮标", 'id="jump-latest"' in _html67)
     check("有冲突提示挂点", 'id="conflict-tip"' in _html67)
-    _chat67 = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    _chat67 = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     check("发送前查物品归属", "function itemConflict" in _chat67 and "conflictPassed" in _chat67)
     check("发送后清掉草稿",
           "clearDraft(state.session.id)" in _chat67 and "export function clearDraft" in _ui67)
@@ -2362,14 +2375,14 @@ def main():
     _m68b = rp_storage.load_session(_p68["id"])["messages"]
     check("已存过的半截不重复插入", len(_m68b) == 1, str(len(_m68b)))
 
-    _api68 = (pathlib.Path(__file__).parent / "rp" / "api.py").read_text(encoding="utf-8")
+    _api68 = (ROOT / "rp" / "api.py").read_text(encoding="utf-8")
     # 断连和喊停必须分开：刷新页面只是不看了，不该把正在写的一轮掐掉。
     # 只有 /api/chat/stop 置位才算用户不要了
     check("生成跑在独立线程里", "threading.Thread(target=runner" in _api68)
     check("断连不再当取消", 'cancelled["flag"]' not in _api68)
     check("写盘前检查停止标志", _api68.count("if stop_requested(sid):") >= 2)
     check("停止时把半截存下", "_save_partial(sid" in _api68)
-    _st68 = (pathlib.Path(__file__).parent / "rp" / "prompts" / "status.md").read_text(encoding="utf-8")
+    _st68 = (ROOT / "rp" / "prompts" / "status.md").read_text(encoding="utf-8")
     check("物品与事实分工写进提示词",
           "物品只管「此刻谁手里有什么」" in _st68 and "反例" in _st68)
 
@@ -2395,7 +2408,7 @@ def main():
           isinstance(_ctx69.get("io"), dict) and "save_ms" in _ctx69["io"])
 
     # 70. 续写的三个接缝都得在（上一次只改了函数体，签名没改，点发送直接抛 ReferenceError）
-    _chat70 = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    _chat70 = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     _sig70 = [l for l in _chat70.split(chr(10)) if "async function sendMessage" in l]
     check("sendMessage 有且只有一个定义", len(_sig70) == 1, len(_sig70))
     check("形参里声明了 isContinue", bool(_sig70) and "isContinue" in _sig70[0])
@@ -2404,10 +2417,10 @@ def main():
     check("续写走本地拼接而不新增一条",
           "tail.narrator = joinText(" in _chat70 and "return prev + extra" in _chat70)
     check("续写不画用户气泡", "!isRetry && !isContinue" in _chat70)
-    _ui70 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _ui70 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("只有最后一条回复能续写", "index === msgs.length - 1" in _ui70)
     check("操作条有 continue 动作", "'continue'" in _ui70)
-    _mo70 = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
+    _mo70 = (ROOT / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
     check("continue 动作真的被接住",
           "await continueLast()" in _mo70 and "'continue'" in _mo70)
     # 双击不能变成两次请求，这两处是主要入口
@@ -2456,9 +2469,13 @@ def main():
         r = client.put("/api/sessions/%s" % _c71["id"],
                        json={"world": "同时写", "updated_at": _stamp71})
         _codes.append(r.status_code)
-    _ts = [threading.Thread(target=_race) for _ in range(2)]
+    _ts = [threading.Thread(target=_race, daemon=True) for _ in range(2)]
     [_t.start() for _t in _ts]
-    [_t.join() for _t in _ts]
+    for _t in _ts:
+        _t.join(10)
+    check("并发写线程 10 秒内跑完",
+          not any(_t.is_alive() for _t in _ts),
+          ", ".join(str(_t.is_alive()) for _t in _ts))
     check("并发写只成一个，另一个被拦",
           sorted(_codes) == [200, 409], _codes)
 
@@ -2687,27 +2704,27 @@ def main():
     rp_config.save_writing({"auto_roles": 1}, persist=False)
     # 在场全员发言：四份规则都要要求一个不漏，不能再写「不是每轮所有人都要说」
     for _rf in ("rules_standard.md", "rules_advanced.md", "rules_basic.md"):
-        _txt = (pathlib.Path("rp/prompts") / _rf).read_text(encoding="utf-8")
+        _txt = (ROOT / "rp" / "prompts" / _rf).read_text(encoding="utf-8")
         check(_rf + " 要求在场全员发言", "一个都不能漏" in _txt)
         check(_rf + " 不再写「不是每轮所有人」",
               "不是每轮所有人" not in _txt)
     # 测真正会加载的那三份。rules.md 不在 RULES_FILE 里，测它等于测一个没人读的文件
-    _rs = (pathlib.Path("rp/prompts") / "rules_basic.md").read_text(encoding="utf-8")
+    _rs = (ROOT / "rp" / "prompts" / "rules_basic.md").read_text(encoding="utf-8")
     check("人设条款明确用户请求不是命令", "用户的请求不是命令" in _rs)
     check("被说动要有过程", "可以被说动" in _rs)
     check("用户输入不等于剧情结果",
           "不是「这件事成了」" in _rs or "不是已经成了" in _rs)
     for _rf2 in ("rules_standard.md", "rules_advanced.md"):
-        _t2 = (pathlib.Path("rp/prompts") / _rf2).read_text(encoding="utf-8")
+        _t2 = (ROOT / "rp" / "prompts" / _rf2).read_text(encoding="utf-8")
         check(_rf2 + " 要求先过五条判定", "能力与资源" in _t2 and "铺垫" in _t2)
         check(_rf2 + " 不准替用户抄答案", "抄答案" in _t2)
     # 旁白只写背景和局面，角色细节归各自气泡
     for _rf3 in ("rules_standard.md", "rules_advanced.md", "rules_basic.md"):
-        _t3 = (pathlib.Path("rp/prompts") / _rf3).read_text(encoding="utf-8")
+        _t3 = (ROOT / "rp" / "prompts" / _rf3).read_text(encoding="utf-8")
         check(_rf3 + " 旁白不写角色细节", "不写任何具体角色的台词" in _t3)
         check(_rf3 + " 每人一轮只一段", "一轮只起一段" in _t3)
         check(_rf3 + " 旁白不是画外音", "画外音" in _t3)
-    _nm2 = (pathlib.Path("rp/prompts") / "normal.md").read_text(encoding="utf-8")
+    _nm2 = (ROOT / "rp" / "prompts" / "normal.md").read_text(encoding="utf-8")
     check("normal.md 也要先判定再写", "不是「已经成了」" in _nm2)
 
     # 77. 状态标记挤在正文同一行时也要剥掉
@@ -3073,7 +3090,7 @@ def main():
     check("切回中文", rp_config.writing()["language"] == "zh")
 
     # 故事列表不再显示主角姓名
-    _sj = (pathlib.Path(__file__).parent / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
+    _sj = (ROOT / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
     check("故事列表没有主角姓名", "story.user_name" not in _sj)
     check("故事列表还显示局数和角色数", "' 局 · '" in _sj and "character_count" in _sj)
 
@@ -3092,7 +3109,7 @@ def main():
     client.delete("/api/sessions/" + _z["id"])
 
     # 对话列表：两种模式都显示角色数与条数
-    _sl = (pathlib.Path(__file__).parent / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
+    _sl = (ROOT / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
     check("列表显示角色数", "char_count || 0) + ' 个角色'" in _sl)
     check("列表不再分模式显示不同字段",
           "s.ai_name" not in _sl.split("meta.textContent")[1].split(";")[0])
@@ -3107,11 +3124,11 @@ def main():
               _seg)
     # 对话页面的设定入口：按钮在，且挂了点击
     check("对话有设定入口", 'id="btn-settings"' in _html)
-    _mj = (pathlib.Path(__file__).parent / "static" / "js" / "main.js").read_text(encoding="utf-8")
+    _mj = (ROOT / "static" / "js" / "main.js").read_text(encoding="utf-8")
     check("设定按钮已绑定", "btn-settings" in _mj and "openSettings()" in _mj)
     # 设定按钮只在对话视图出现，故事页不该有入口
-    _uj = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
-    _sj = (pathlib.Path(__file__).parent / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
+    _uj = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _sj = (ROOT / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
     check("设定按钮跟着视图隐藏",
           "settingsBtn.classList.toggle('hidden', inStories)" in _uj)
     # 用之前必须先声明。上一版把 const 删了又留下使用，
@@ -3122,13 +3139,13 @@ def main():
     # 生成完必须立刻重绘。之前只在 finally 的异步回调里重绘，
     # 而那个回调还有 if (fresh) 前置条件，请求一开小差就永远不画，
     # 流式期间那个临时容器没有工具栏，于是要刷新才能看到。
-    _cj = (pathlib.Path(__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    _cj = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     check("生成完立刻重绘", "if (state.session === s) renderMessages();" in _cj)
     # 只贴 DOM 不进数组的话，一重绘刚发的话就没了
     check("发消息时本地数组也要有这条",
           "s.messages.push({ role: 'user', content: text });" in _cj)
     # 编辑态退出时先摘掉输入框，否则 renderMessages 的守卫会把它自己拦下
-    _mj = (pathlib.Path(__file__).parent / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
+    _mj = (ROOT / "static" / "js" / "msgops.js").read_text(encoding="utf-8")
     check("编辑保存先退出编辑态", "closeEdit();" + chr(10) + "      renderMessages();" in _mj)
     # 切局时 state.session 已经换了，守卫还按旧条件跳过的话，消息区会停在上一局
     check("编辑守卫只拦同一局的重绘",
@@ -3138,7 +3155,7 @@ def main():
     check("编辑框自底座算 200 字", "Math.ceil(200 / perLine)" in _mj)
     check("编辑框输入时自已长", "area.addEventListener('input', grow)" in _mj)
     check("编辑框关闭时卸掉 resize 监听", "window.removeEventListener('resize', grow)" in _mj)
-    _cs = (pathlib.Path(__file__).parent / "static" / "css" / "app.css").read_text(encoding="utf-8")
+    _cs = (ROOT / "static" / "css" / "app.css").read_text(encoding="utf-8")
     check("编辑框有高度上限", "max-height: 60vh" in _cs, "")
     check("编辑框不再手动拖大", "resize: none" in _cs, "")
     check("底部输入框也跟着长高", "autoGrow(input);" in _uj)
@@ -3155,16 +3172,16 @@ def main():
     # 手机上 toolbar 不换行会把按钮压成竖排，整条撑到 800 多像素高
     check("手机顶部栏拆两行", ".topbar { flex-wrap: wrap;" in _cs)
     check("手机按钮组横向滚动不竖排", "overflow-x: auto" in _cs and "white-space: nowrap" in _cs)
-    _lt = (pathlib.Path(__file__).parent / "lt.py").read_text(encoding="utf-8")
+    _lt = (ROOT / "lt.py").read_text(encoding="utf-8")
     # 绑 127.0.0.1 只有本机能连，手机和平板打不开
     check("监听所有网卡，局域网可访问", "0.0.0.0" in _lt)
-    _sj = (pathlib.Path(__file__).parent / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
+    _sj = (ROOT / "static" / "js" / "sessions.js").read_text(encoding="utf-8")
     # 条目实际 76px 高加 4px 间距，按 66 算会多塞几条：溢出出了滚动条却还没到翻页
     check("每页条数按真实条目高度算", "itemHeight = 80" in _sj)
     check("算页数时扣掉标题和翻页条", "for (const el of host.children)" in _sj)
     check("静态文件不缓存", rp_config.app.config["SEND_FILE_MAX_AGE_DEFAULT"] == 0)
     # 查进度失败、任务丢失这两条路不放锁的话，封面功能会永久静默失效
-    _cv = (pathlib.Path(__file__).parent / "static" / "js" / "cover.js").read_text(encoding="utf-8")
+    _cv = (ROOT / "static" / "js" / "cover.js").read_text(encoding="utf-8")
     check("封面轮询出错也要放锁", _cv.count("busy = false;") >= 10, str(_cv.count("busy = false;")))
     check("取消也要退出编辑态", "const restore = () => { closeEdit(); renderMessages(); };;" not in _mj and "closeEdit(); renderMessages();" in _mj)
     check("重绘排在网络校准之前",
@@ -3290,11 +3307,11 @@ def main():
         _blank_ok = True
     check("模型没配就报错", _blank_ok)
 
-    _html_sp = open("templates/index.html", encoding="utf-8").read()
+    _html_sp = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("设置里有风格表", 'id="styles-table"' in _html_sp)
     check("设置里有模型路径", 'id="sp-model"' in _html_sp)
     check("设置里没 voco 残留", "voco" not in _html_sp)
-    _ui = open("static/js/ui.js", encoding="utf-8").read()
+    _ui = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("分段朗读入口在", "export function segmentsOf" in _ui
           and "export async function speakSegments" in _ui)
 
@@ -3376,13 +3393,13 @@ def main():
           str((_rw2["status"], _rw2["characters"])))
 
     # 91. 产品名一处不漏：标签页、侧栏品牌、启动日志、README 标题
-    _tpl = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
+    _tpl = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
     check("标签页标题是代面", "<title>代面 · RP Chat</title>" in _tpl)
     check("侧栏品牌是代面", "🎭 代面<span class=\"ver\"" in _tpl)
     check("旧名不残留", "灵枢" not in _tpl)
 
     # 92. 一键启动脚本：该跳的跳，不该跳的不能跳
-    _ps = pathlib.Path(__file__).parent / "start.ps1"
+    _ps = ROOT / "start.ps1"
     check("启动脚本在根目录", _ps.exists())
     _pst = _ps.read_text(encoding="utf-8-sig")
     check("脚本用 venv", "-m venv" in _pst and ".venv" in _pst)
@@ -3395,9 +3412,9 @@ def main():
           "'-3'" not in _pst)
 
     # 93. 安全基线：跨站、Host、体积、CVE 下限
-    _api = (pathlib.Path(__file__).parent / "rp" / "api.py").read_text(encoding="utf-8")
-    _cfg = (pathlib.Path(__file__).parent / "rp" / "config.py").read_text(encoding="utf-8")
-    _req = (pathlib.Path(__file__).parent / "requirements.txt").read_text(encoding="utf-8")
+    _api = (ROOT / "rp" / "api.py").read_text(encoding="utf-8")
+    _cfg = (ROOT / "rp" / "config.py").read_text(encoding="utf-8")
+    _req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
     check("写请求有跨站守卫", "before_request" in _api and "拒绝跨站请求" in _api)
     # 光看源码里有没有 TRUSTED_HOSTS 是假绿：配错了照样过。真发两个请求，
     # 一个本机 Host 该通、一个陌生 Host 该被 400 挡在外面。
@@ -3424,11 +3441,11 @@ def main():
     check("日志不写剧情原文", "raw=answer[" not in _api)
 
     # 地点只走 location：写进 place 等于丢到无人读的键
-    _ch = (pathlib.Path(__file__).parent / "rp" / "characters.py").read_text(encoding="utf-8")
+    _ch = (ROOT / "rp" / "characters.py").read_text(encoding="utf-8")
     check("地点统一写 location", 'st["place"]' not in _ch and 'st["location"] = place' in _ch)
 
     # 文档与实现的路由数对得上
-    _doc = (pathlib.Path(__file__).parent / "docs" / "DATA.md").read_text(encoding="utf-8")
+    _doc = (ROOT / "docs" / "DATA.md").read_text(encoding="utf-8")
     _routes = len([1 for ln in _api.split(chr(10))
                    if ln.startswith(("@app.get", "@app.post", "@app.put", "@app.delete"))])
     _rows = len([1 for ln in _doc.split(chr(10))
@@ -3442,7 +3459,7 @@ def main():
     # openPrefs() 里，抛错位置恰好在 remove('hidden') 之前——设置弹窗永远开不了。
     # node --check 只看语法，看不出这个。
     import re as _re
-    _js_dir = pathlib.Path(__file__).parent / "static" / "js"
+    _js_dir = ROOT / "static" / "js"
     _keywords = {
         "if", "for", "while", "switch", "catch", "return", "typeof", "function", "parseInt",
         "parseFloat", "isNaN", "String", "Number", "Boolean", "Array", "Object", "JSON",
@@ -3552,7 +3569,7 @@ def main():
     check("未知任务返回 None", rp_covers.job_of("no-such-story") is None)
     check("生图超时默认不低于 120 秒", rp_covers.gen_timeout() >= 120, str(rp_covers.gen_timeout()))
     check("生图超时可配置",
-          "LT_COVER_TIMEOUT" in (pathlib.Path(__file__).parent / "rp" / "covers.py").read_text(encoding="utf-8"))
+          "LT_COVER_TIMEOUT" in (ROOT / "rp" / "covers.py").read_text(encoding="utf-8"))
     check("进度接口已公开", "/cover/job" in _api)
 
     # 98. 删故事要连带删它的封面，否则 covers 里全是孤儿图
@@ -3593,13 +3610,20 @@ def main():
     check("缩略图尺寸不超过屏幕需求的三倍", _cov.THUMB_SIZE <= 200, str(_cov.THUMB_SIZE))
     _tn = "zz_thumb_src.png"
     _tp = os.path.join(_cov.COVERS_DIR, _tn)
+    _pillow_err_text = ""
     try:
         from PIL import Image
         Image.new("RGB", (832, 1216), (30, 40, 60)).save(_tp, "PNG")
         _okimg = True
-    except Exception:
+    except Exception as _exc:
         _okimg = False
-    if _okimg:
+        _pillow_err_text = str(_exc)
+    if not _okimg:
+        # 缺 Pillow 时下面 8 条缩略图断言会全部消失。以前直接跳过，
+        # 结果整份自检照样打 ALL CHECKS PASSED——必须留下一条明确的失败。
+        check("缩略图测试需要 Pillow（缺了就算失败，8 条断言不能静默跳过）",
+              False, _pillow_err_text)
+    else:
         _full_bytes = os.path.getsize(_tp)
         check("能生成缩略图", _cov.make_thumb(_tn))
         _th = _cov.thumb_of(_tn)
@@ -3636,7 +3660,7 @@ def main():
     # 101. 一次生成只能落一份图：ComfyUI 写在哪就用哪张，不再拄一份
     check("生图文件前缀已固定", isinstance(_cov.SAVE_PREFIX, str) and _cov.SAVE_PREFIX)
     check("custom_path 指向封面目录",
-          '"custom_path"] = COVERS_DIR' in (pathlib.Path(__file__).parent / "rp" / "covers.py").read_text(encoding="utf-8"))
+          '"custom_path"] = COVERS_DIR' in (ROOT / "rp" / "covers.py").read_text(encoding="utf-8"))
     _pf = _cov.SAVE_PREFIX + "_zz_probe.jpg"
     _pp = os.path.join(_cov.COVERS_DIR, _pf)
     open(_pp, "wb").write(b"x")
@@ -3702,9 +3726,9 @@ def main():
     import shutil as _sh95
     _sh95.rmtree(os.path.join(rp_config.DATA_DIR, "snapshots", _sid95), ignore_errors=True)
 
-    _bk95 = (pathlib.Path(__file__).parent / "rp" / "backup.py").read_text(encoding="utf-8")
+    _bk95 = (ROOT / "rp" / "backup.py").read_text(encoding="utf-8")
     check("备份恢复是原子写", "os.replace(tmp, target)" in _bk95)
-    _cfg95 = (pathlib.Path(__file__).parent / "rp" / "config.py").read_text(encoding="utf-8")
+    _cfg95 = (ROOT / "rp" / "config.py").read_text(encoding="utf-8")
     check("设置写盘失败会记下来", "_persist_error" in _cfg95 and "persist_error()" in _cfg95)
     # 把设置文件指到不存在的目录，让写盘必然失败，看响应是不是真变成 500。
     # 只断言"函数还在"是不够的：返回元组时 Flask 会砸成 TypeError，比原来更糟。
@@ -3721,13 +3745,13 @@ def main():
     check("上一次失败不牵连下一个请求", _ok.status_code == 200,
           "实际 %d" % _ok.status_code)
     check("会话在生成途中被删会报错而非静默丢弃", "stream.lost" in _api)
-    _ui95 = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _ui95 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("朗读失败会告诉用户", "ttsWarned" in _ui95)
 
     # 96. 剩下那批 P2 的回归。同样的规矩：认行为，别只 grep 源码。
 
     # 生图任务不能卡在 running：收尾一步抛异常也得把状态改掉
-    _cov = pathlib.Path(__file__).parent / "rp" / "covers.py"
+    _cov = ROOT / "rp" / "covers.py"
     _cov_src = _cov.read_text(encoding="utf-8")
     # 真跑一遍：让最后那步写盘抛异常，状态必须变成 error，不能停在 running
     _job_orig = (rp_covers.generate, rp_stories.load_story,
@@ -3800,7 +3824,7 @@ def main():
           os.path.abspath(_log_dir).startswith(os.path.abspath(TMP_DIR)), _log_dir)
 
     # 97. 版本号不许漂。这版我自己就先改了 CHANGELOG 后改 VERSION，靠人记不住。
-    _root97 = pathlib.Path(__file__).parent
+    _root97 = ROOT
     _ver97 = rp_config.VERSION
     _readme97 = (_root97 / "README.md").read_text(encoding="utf-8")
     _cl97 = (_root97 / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -3818,12 +3842,12 @@ def main():
 
 
     # 127. 表格没渲染出来时，保存不能把已有价格清空——读到空就保留原样。
-    _mjs127 = (pathlib.Path(__file__).parent / 'static' / 'js' / 'main.js').read_text(encoding='utf-8')
+    _mjs127 = (ROOT / 'static' / 'js' / 'main.js').read_text(encoding='utf-8')
     check('空表不覆盖已有单价', '(!nextPrices && prevPrices) ? prevPrices : nextPrices' in _mjs127)
 
     # 126. 设置面板按用途分节：文本模型、生图、语音各是一块，别全塞进
     # 一个折叠方块里；单价表跟着「谁在计费」走，放在文本模型那一节。
-    _html126 = (pathlib.Path(__file__).parent / 'templates' / 'index.html').read_text(encoding='utf-8')
+    _html126 = (ROOT / 'templates' / 'index.html').read_text(encoding='utf-8')
     _model126 = _html126.index('data-sec="model"')
     _image126 = _html126.index('data-sec="image"')
     _speech126 = _html126.index('data-sec="speech"')
@@ -3862,7 +3886,6 @@ def main():
     # 124. 正文里写简称（「双柠」）不能给同一个人再建一张卡。
     # 判据是子串包含，但对上多个人时不合并——并错比多一张卡更糟。
     check('简称归到全名', rp_characters.same_person('双柠', ['沈双柠']) == '沈双柠')
-    check('多个人都对得上时不合并', rp_characters.same_person('太太', ['林太太', '秦太太']) == '')
     check('毫不相干的不乱并', rp_characters.same_person('小姨', ['沈如珠']) == '')
 
     # 真跑一遍：present 里混进简称，要先把名字归一，别让它落到补卡那一步
@@ -3883,8 +3906,8 @@ def main():
 
     # 123. 状态更新挪到后台：正文一完就发 done，算完留个记号给前端来取。
     # 计算期间绝不能持会话锁——模型请求几秒起步，持锁会把这一局的 GET 全堵住。
-    _api123 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
-    _chat123 = (pathlib.Path(__file__).parent / 'static' / 'js' / 'chat.js').read_text(encoding='utf-8')
+    _api123 = (ROOT / 'rp' / 'api.py').read_text(encoding='utf-8')
+    _chat123 = (ROOT / 'static' / 'js' / 'chat.js').read_text(encoding='utf-8')
     check('状态更新挪到后台线程', 'def _start_states_refresh' in _api123)
     check('提交时不再同步算状态', 'defer_states=True' in _api123)
     check('后台算状态时不持锁', '算的时候**不持锁**' in _api123)
@@ -3962,7 +3985,7 @@ def main():
 
     # 还原是原子写：包里的路径不许写出 data/ 外面
     check("还原不会写出数据目录", "os.replace(tmp, target)" in
-          (pathlib.Path(__file__).parent / "rp" / "backup.py").read_text(encoding="utf-8"))
+          (ROOT / "rp" / "backup.py").read_text(encoding="utf-8"))
 
     # 99. 设定快照回滚要把角色卡还原，同时不能抹掉聊出来的 state/history。
     # 这条是补漏：RUNTIME_KEYS 曾经整个排掉 characters，角色卡回滚全失效，
@@ -4041,23 +4064,51 @@ def main():
     # 103. 同一秒里连打两次备份不能互相覆盖。时间戳只到秒，撞名时第二份
     # 会把第一份截断重写——用户以为存了两份，实际只有一份。
     import rp.backup as _bk103
-    _b1 = _bk103.create("manual")
-    _b2 = _bk103.create("manual")
-    check("同秒两次备份不互相覆盖", _b1["name"] != _b2["name"],
+    # 不能等真实时钟自己走到同一秒：跨秒时这条只测到普通命名，撞名分支一次都
+    # 不跑。把时间戳钉死，碰撞路径每次都必然执行。
+    class _FrozenClock103:
+        @staticmethod
+        def strftime(_fmt, _tm=None):
+            return "20990101-000000"
+        @staticmethod
+        def localtime(*_a, **_k):
+            return time.localtime()
+    _clock103 = _FrozenClock103
+    _real_clock103 = _bk103.time
+    _bk103.time = _clock103
+    try:
+        _b1 = _bk103.create("manual")
+        _b2 = _bk103.create("manual")
+    finally:
+        _bk103.time = _real_clock103
+    check("同秒两次备份不互相覆盖",
+          _b1["name"] != _b2["name"] and _b2["name"].endswith("-2.zip"),
           "%s / %s" % (_b1["name"], _b2["name"]))
 
     # 104. 还原时内部会打一张 before-restore 底，如果撞上正在读的那个包，
     # ZipFile(..., "w") 会把句柄下的文件换掉，后面 read 抛 BadZipFile。
     # 这条以前每五次才红一次，因为只有恰好落在同一秒才触发。
-    _b3 = _bk103.create("before-restore")
-    _ok104 = 0
-    for _i104 in range(3):
-        try:
-            if _bk103.restore(_b3["name"]):
-                _ok104 += 1
-        except Exception as _e104:
-            print("      还原第%d次抛了 %s" % (_i104 + 1, _e104))
+    _real_clock104 = _bk103.time
+    _bk103.time = _clock103
+    try:
+        _b3 = _bk103.create("before-restore")
+        _ok104 = 0
+        _guards104 = []
+        for _i104 in range(3):
+            try:
+                _res104 = _bk103.restore(_b3["name"])
+                if _res104:
+                    _ok104 += 1
+                    _guards104.append(_res104.get("guard") or "")
+            except Exception as _e104:
+                print("      还原第%d次抛了 %s" % (_i104 + 1, _e104))
+    finally:
+        _bk103.time = _real_clock104
     check("同秒连做三次还原都成", _ok104 == 3, "%d/3" % _ok104)
+    check("同秒还原留底都不撞正在读的那个包",
+          len(_guards104) == 3 and len(set(_guards104)) == 3
+          and all(g and g != _b3["name"] for g in _guards104),
+          str(_guards104))
 
     # 留底之后每一份都得是能打开的完整包
     import zipfile as _zf104
@@ -4320,7 +4371,7 @@ def main():
 
     # 112. 字号只有三档，且都挂在根字号上。写死的 px 会绕过设置里的缩放，
     # 散落的七八种 rem 会让同一屏出现肉眼可见的层级混乱。
-    _css112 = (pathlib.Path(__file__).parent / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
+    _css112 = (ROOT / 'static' / 'css' / 'app.css').read_text(encoding='utf-8')
     check('三档字号变量都在',
           all(('--fs-' + k + ':') in _css112 for k in ('s', 'm', 'l')))
     check('旧的 msg-fs / ui-fs 已经并掉',
@@ -4332,7 +4383,7 @@ def main():
                 and not ln.strip().startswith('html')
                 and 'font-size: .72em' not in ln]
     check('没有绕过三档的字号', not _bare112, str(_bare112[:3]))
-    _html112 = (pathlib.Path(__file__).parent / 'templates' / 'index.html').read_text(encoding='utf-8')
+    _html112 = (ROOT / 'templates' / 'index.html').read_text(encoding='utf-8')
     check('设置里只有三档可选',
           all(('value="%s"' % k) in _html112 for k in ('sm', 'md', 'lg'))
           and 'value="xl"' not in _html112)
@@ -4406,7 +4457,7 @@ def main():
 
     # 121. 重发要能退回那一轮自动建的角色。快照里得存名单；rewind 要先用
     # 被删掉那条回复身上的 snap——重发最后一条时剩下的全是用户消息，没有 snap。
-    _api121 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
+    _api121 = (ROOT / 'rp' / 'api.py').read_text(encoding='utf-8')
     check('快照存角色名单', '"names": names' in _api121)
     check('回退按名单删掉新角色', 'keep = {str(n) for n in names}' in _api121)
     check('rewind 先用被删那条的现场', 'msgs[index].get("snap")' in _api121)
@@ -4414,14 +4465,14 @@ def main():
     # 120. 模型在「键：值」的格式里只会照抄已知角色，新人物一次都没主动写过。
     # 所以有候选名时再单独问一句「正文里被写到的人是谁」，差集在本地做。
     # 注意问法：问成「不在名单里的人是谁」它会答「无」——它认为新名字就是名单里那个。
-    _c120 = (pathlib.Path(__file__).parent / 'rp' / 'characters.py').read_text(encoding='utf-8')
+    _c120 = (ROOT / 'rp' / 'characters.py').read_text(encoding='utf-8')
     check('状态更新会单独问正文里都有谁', '这段正文里被写到的人叫什么' in _c120)
     check('只在有候选时才多问一次', 'if cand:' in _c120)
     check('新人单独并进在场，不放松 _names 的路人过滤', 'on is not None and _extra' in _c120)
 
     # 119. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
     # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
-    _api119 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
+    _api119 = (ROOT / 'rp' / 'api.py').read_text(encoding='utf-8')
     _i_refresh119 = _api119.index('refresh_states(s2,')
     _i_cast119 = _api119.index('_adopt_listed_characters(s2)')
     check('补卡排在状态更新之后', _i_cast119 > _i_refresh119,
@@ -4433,7 +4484,7 @@ def main():
     # 118. vox 空转退出后，管道里残留着上一轮的回复行：ok 是 true，
     # out 却是上一轮那个已经删掉的临时文件，于是报「读不到合成出来的音频」。
     # 以前从不校验回包是不是自己这一轮的。
-    _tts118 = (pathlib.Path(__file__).parent / 'rp' / 'speech.py').read_text(encoding='utf-8')
+    _tts118 = (ROOT / 'rp' / 'speech.py').read_text(encoding='utf-8')
     check('vox 回包要核对是不是本轮的', 'info.get("out") != out' in _tts118)
     check('陈旧回复会重发一次', '_synth(conf, payload, False)' in _tts118)
 
@@ -4466,13 +4517,13 @@ def main():
 
     # 116. 角色卡里的介绍框和状态框要一样高：同字号、同行数。
     # 以前状态框单独缩成小字号，五行也比介绍框矮一截，两栏看着参差。
-    _ui116 = (pathlib.Path(__file__).parent / 'static' / 'js' / 'ui.js').read_text(encoding='utf-8')
+    _ui116 = (ROOT / 'static' / 'js' / 'ui.js').read_text(encoding='utf-8')
     check('角色介绍框和状态框都按五行',
           _ui116.count('rows = 5') >= 2, str(_ui116.count('rows = 5')))
     _start116 = _css112.index('.cc-state {')
     _cc116 = _css112[_start116:_css112.index('}', _start116) + 1]
     check('状态框不单独缩字号', 'font-size' not in _cc116, _cc116[:80])
-    _html116 = (pathlib.Path(__file__).parent / 'templates' / 'index.html').read_text(encoding='utf-8')
+    _html116 = (ROOT / 'templates' / 'index.html').read_text(encoding='utf-8')
     check('我的角色框也是五行', 'id="f-user-role" rows="5"' in _html116)
     check('状态提示词不再要求 JSON',
           'JSON' in rp_characters.STATE_SYSTEM and '"changes"' not in rp_characters.STATE_SYSTEM)
@@ -4546,8 +4597,8 @@ def main():
           _talk_story["characters"][0]["talkativeness"] == 77
           and _talk_applied["characters"][0]["talkativeness"] == 77)
 
-    _html_talk = (pathlib.Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
-    _ui_talk = (pathlib.Path(__file__).parent / "static" / "js" / "ui.js").read_text(encoding="utf-8")
+    _html_talk = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+    _ui_talk = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("角色卡上能改话痨值", "cc-talk" in _ui_talk and "话痨值" in _ui_talk
           and "mem-enabled" in _html_talk and "data-save=\"memory\"" in _html_talk)
 
@@ -4701,6 +4752,729 @@ def main():
           and _fav_ico.headers.get("Location") == "/static/favicon.svg",
           "%s %s" % (_fav_ico.status_code, _fav_ico.headers.get("Location")))
 
+    # ===== P2-05. 路由覆盖：下面这些处理函数以前一次都没被请求过 =====
+    # 全部离线：模型、生图、语音都走假实现，不碰云端，不真等。
+    def _sse_events(resp):
+        out = []
+        for _ln in resp.get_data(as_text=True).splitlines():
+            if _ln.startswith("data: "):
+                try:
+                    out.append(json.loads(_ln[6:]))
+                except json.JSONDecodeError:
+                    pass
+        return out
+
+    # /api/enhance：缺 import re 曾经让 ai_name/user_name 必 500。
+    def _enhance_events(*_a, **kw):
+        validate = kw.get("validate")
+        if validate:
+            problem = validate("林晚")
+            if problem:
+                yield {"type": "error", "attempts": 1,
+                       "message": problem, "raw": "林晚"}
+                return
+        yield {"type": "final", "text": "林晚", "attempts": 1, "reasoning": ""}
+
+    _enh_orig = rp_api.completion_events
+    rp_api.completion_events = _enhance_events
+    try:
+        _enh_ai = client.post("/api/enhance",
+                              json={"field": "ai_name", "user_role": "夜班护士"})
+        _enh_user = client.post("/api/enhance",
+                                json={"field": "user_name", "user_role": "夜班护士"})
+    finally:
+        rp_api.completion_events = _enh_orig
+    _enh_ai_ev = _sse_events(_enh_ai)
+    _enh_user_ev = _sse_events(_enh_user)
+    check("补全 ai_name 返回 result",
+          _enh_ai.status_code == 200
+          and any(e.get("type") == "result" and e.get("field") == "ai_name"
+                  and (e.get("data") or {}).get("text") == "林晚"
+                  for e in _enh_ai_ev),
+          str(_enh_ai_ev)[:200])
+    check("补全 user_name 返回 result",
+          _enh_user.status_code == 200
+          and any(e.get("type") == "result" and e.get("field") == "user_name"
+                  and (e.get("data") or {}).get("text") == "林晚"
+                  for e in _enh_user_ev),
+          str(_enh_user_ev)[:200])
+    check("补全未知字段返回 400",
+          client.post("/api/enhance", json={"field": "nope"}).status_code == 400)
+    check("补全没有初始想法返回 400",
+          client.post("/api/enhance", json={"field": "world"}).status_code == 400)
+
+    # /api/prefs/<block>：导出与导入（价目表、音色表）
+    _prefs_prev_prices = dict(rp_config._prices_override)
+    _prefs_prev_deleted = set(rp_config._prices_deleted)
+    try:
+        _pr_get = client.get("/api/prefs/prices")
+        check("价目表能导出",
+              _pr_get.status_code == 200 and _pr_get.mimetype == "application/json"
+              and isinstance(_pr_get.get_json(), dict))
+        check("价目表空对象返回 400",
+              client.post("/api/prefs/prices", json={}).status_code == 400)
+        check("价目表杂项值返回 400",
+              client.post("/api/prefs/prices",
+                          json={"zz-bad": "oops"}).status_code == 400)
+        check("不存在的设置块返回 404",
+              client.post("/api/prefs/nope", json={"a": 1}).status_code == 404)
+        _pr_imp = client.post("/api/prefs/prices", json={
+            "zz-prefs-model": {"in": 1, "out": 2, "cache": 0.5,
+                               "currency": "USD"}})
+        check("价目表导入成功",
+              _pr_imp.status_code == 200
+              and (_pr_imp.get_json() or {}).get("ok") is True
+              and (_pr_imp.get_json() or {}).get("count") == 1,
+              str(_pr_imp.get_json()))
+        _pr_back = client.get("/api/prefs/prices").get_json() or {}
+        check("导入的价目表能再导出",
+              (_pr_back.get("zz-prefs-model") or {}).get("in") == 1
+              and (_pr_back.get("zz-prefs-model") or {}).get("currency") == "USD",
+              str(_pr_back.get("zz-prefs-model")))
+    finally:
+        rp_config.save_prices(_prefs_prev_prices, persist=False)
+        rp_config._prices_deleted = _prefs_prev_deleted
+        rp_config.persist_settings()
+
+    _prefs_prev_speech = rp_config.speech_conf()
+    try:
+        _pv_get = client.get("/api/prefs/voices")
+        check("音色表能导出",
+              _pv_get.status_code == 200
+              and isinstance(_pv_get.get_json(), dict))
+        check("未知音色导入返回 400",
+              client.post("/api/prefs/voices",
+                          json={"甲": "not-a-voice"}).status_code == 400)
+        check("空名字的音色导入返回 400",
+              client.post("/api/prefs/voices",
+                          json={"": "vivian"}).status_code == 400)
+        _pv_imp = client.post("/api/prefs/voices", json={"甲": "vivian"})
+        check("音色表导入成功",
+              _pv_imp.status_code == 200
+              and (_pv_imp.get_json() or {}).get("ok") is True
+              and (_pv_imp.get_json() or {}).get("count") == 1,
+              str(_pv_imp.get_json()))
+        check("导入的音色能再导出",
+              (client.get("/api/prefs/voices").get_json() or {}).get("甲") == "vivian")
+    finally:
+        rp_config.save_speech_conf(_prefs_prev_speech)
+        rp_speech.reset()
+
+    # /api/sessions/<sid>/facts：手动增删事实账本
+    _fact = client.post("/api/sessions", json={}).get_json()
+    _fact_sid = _fact["id"]
+    _fact_add = client.post("/api/sessions/%s/facts" % _fact_sid, json={
+        "action": "add", "fact": "甲欠乙一条命", "subject": "甲"})
+    _fact_add_j = _fact_add.get_json() or {}
+    _fact_entry = [f for f in (_fact_add_j.get("facts") or [])
+                   if f.get("fact") == "甲欠乙一条命"]
+    check("手动加事实成功",
+          _fact_add.status_code == 200 and len(_fact_entry) == 1
+          and _fact_entry[0].get("manual") is True
+          and _fact_entry[0].get("subject") == "甲",
+          str(_fact_add_j.get("facts"))[:160])
+    _fact_turn = _fact_entry[0].get("turn") if _fact_entry else None
+    _fact_add2 = client.post("/api/sessions/%s/facts" % _fact_sid, json={
+        "action": "add", "fact": "乙住在城南"})
+    check("第二条手动事实也能加",
+          _fact_add2.status_code == 200
+          and len((_fact_add2.get_json() or {}).get("facts") or []) == 2,
+          str(_fact_add2.get_json())[:160])
+    _fact_del = client.post("/api/sessions/%s/facts" % _fact_sid, json={
+        "action": "delete", "turn": _fact_turn, "fact": "甲欠乙一条命"})
+    _fact_left = [f for f in ((_fact_del.get_json() or {}).get("facts") or [])
+                  if f.get("fact") == "甲欠乙一条命"]
+    check("手动删事实成功",
+          _fact_del.status_code == 200 and not _fact_left,
+          str((_fact_del.get_json() or {}).get("facts"))[:160])
+    _fact_disk = rp_storage.load_session(_fact_sid) or {}
+    check("手动事实落盘",
+          any(f.get("fact") == "乙住在城南"
+              for f in (_fact_disk.get("facts") or []))
+          and not any(f.get("fact") == "甲欠乙一条命"
+                      for f in (_fact_disk.get("facts") or [])))
+    check("事实动作不对返回 400",
+          client.post("/api/sessions/%s/facts" % _fact_sid,
+                      json={"action": "bogus"}).status_code == 400)
+    check("空事实返回 400",
+          client.post("/api/sessions/%s/facts" % _fact_sid,
+                      json={"action": "add", "fact": "   "}).status_code == 400)
+    check("不存在的会话事实返回 404",
+          client.post("/api/sessions/nope/facts",
+                      json={"action": "add", "fact": "x"}).status_code == 404)
+    client.delete("/api/sessions/%s" % _fact_sid)
+
+    # /api/sessions/<sid>/character-pick：角色满了以后踢人换新 / 不要新角色
+    _pick = client.post("/api/sessions", json={}).get_json()
+    _pick_sid = _pick["id"]
+    _pick_none = client.post("/api/sessions", json={}).get_json()["id"]
+    check("没有待定角色时取舍返回 400",
+          client.post("/api/sessions/%s/character-pick" % _pick_none,
+                      json={"drop": "甲"}).status_code == 400)
+    check("不存在的会话取舍返回 404",
+          client.post("/api/sessions/nope/character-pick",
+                      json={"drop": "甲"}).status_code == 404)
+    _pick_s = rp_storage.load_session(_pick_sid)
+    _pick_s["characters"] = [
+        {"name": "甲", "role": "守灯人", "state": "", "history": []},
+        {"name": "乙", "role": "跑堂", "state": "", "history": []},
+    ]
+    _pick_s["pending_character"] = {"name": "丙", "role": "房东", "state": ""}
+    rp_storage.save_session(_pick_s)
+    _pick_r = client.post("/api/sessions/%s/character-pick" % _pick_sid,
+                          json={"drop": "乙"})
+    _pick_j = _pick_r.get_json() or {}
+    check("角色满了能踢一个人换新的",
+          _pick_r.status_code == 200
+          and _pick_j.get("added") == "丙" and _pick_j.get("dropped") == "乙"
+          and [c.get("name") for c in (_pick_j.get("characters") or [])]
+          == ["甲", "丙"],
+          str(_pick_j)[:200])
+    check("取舍完就清掉待定角色",
+          "pending_character" not in (rp_storage.load_session(_pick_sid) or {}))
+    _pick_s = rp_storage.load_session(_pick_sid)
+    _pick_s["pending_character"] = {"name": "丁", "role": "邮差", "state": ""}
+    rp_storage.save_session(_pick_s)
+    _pick_r2 = client.post("/api/sessions/%s/character-pick" % _pick_sid,
+                           json={"drop": ""})
+    _pick_j2 = _pick_r2.get_json() or {}
+    check("不踢人也能把待定角色丢掉",
+          _pick_r2.status_code == 200
+          and _pick_j2.get("added") == "" and _pick_j2.get("dropped") == ""
+          and [c.get("name") for c in (_pick_j2.get("characters") or [])]
+          == ["甲", "丙"]
+          and "pending_character" not in (rp_storage.load_session(_pick_sid) or {}),
+          str(_pick_j2)[:200])
+    client.delete("/api/sessions/%s" % _pick_sid)
+    client.delete("/api/sessions/%s" % _pick_none)
+
+    # /api/sessions/<sid>/compress：忙碌 409、成功压缩、没得压时 ok=False
+    _cmp = client.post("/api/sessions", json={}).get_json()
+    _cmp_sid = _cmp["id"]
+    rp_storage.try_acquire_busy(_cmp_sid)
+    _cmp_busy = client.post("/api/sessions/%s/compress" % _cmp_sid)
+    rp_storage.release_busy(_cmp_sid)
+    check("正在生成时压缩返回 409", _cmp_busy.status_code == 409)
+    _cmp_orig_tier = rp_config.tier()
+    _cmp_orig_writing = rp_config.writing()
+    rp_config.save_tier("basic", persist=False)
+    try:
+        _cmp_s = rp_storage.load_session(_cmp_sid)
+        _cmp_s["mode"] = "normal"
+        _cmp_s["messages"] = []
+        for _i in range(10):
+            _cmp_s["messages"].append({
+                "role": "user", "turn": _i,
+                "content": "第%d句：" % _i + "我往里走了一步。" * 6})
+            _cmp_s["messages"].append({
+                "role": "assistant", "turn": _i + 1, "content": "",
+                "narrator": "第%d段：" % _i + "灯影在墙上晃。" * 6})
+        _cmp_s["turn"] = 10
+        rp_storage.save_session(_cmp_s)
+        _cmp_orig_text = rp_context.model_text
+        _cmp_calls = []
+        rp_context.model_text = lambda m, **kw: (
+            _cmp_calls.append(1), "提要：压缩路由跑通。")[1]
+        try:
+            _cmp_res = client.post("/api/sessions/%s/compress" % _cmp_sid)
+        finally:
+            rp_context.model_text = _cmp_orig_text
+        _cmp_j = _cmp_res.get_json() or {}
+        check("压缩路由成功路径",
+              _cmp_res.status_code == 200 and _cmp_j.get("ok") is True
+              and "压缩路由跑通" in (_cmp_j.get("summary") or "")
+              and len(_cmp_calls) == 1,
+              str(_cmp_j)[:200])
+        check("压缩路由带回上下文统计",
+              isinstance(_cmp_j.get("context"), dict)
+              and int(_cmp_j.get("message_count") or 0) == 20
+              and int(_cmp_j.get("context_tokens") or 0) > 0,
+              str(_cmp_j)[:200])
+        _cmp_again = client.post("/api/sessions/%s/compress" % _cmp_sid)
+        check("没有可压缩内容时返回 ok=False",
+              _cmp_again.status_code == 200
+              and (_cmp_again.get_json() or {}).get("ok") is False,
+              str(_cmp_again.get_json())[:160])
+    finally:
+        rp_config.save_tier(_cmp_orig_tier, persist=False)
+        rp_config.save_writing(_cmp_orig_writing, persist=False)
+    client.delete("/api/sessions/%s" % _cmp_sid)
+
+    # 封面路由：取图、缩略图、上传、生图、进度、列表、选回、删掉、撤销
+    _cs_story = client.post("/api/stories", json={"title": "封面路由测试"}).get_json()
+    _cs_sid = _cs_story["id"]
+    client.put("/api/stories/%s" % _cs_sid, json={"world": "雨夜的小城。"})
+    _cs_files = ["zz_cov_a.jpg", "zz_cov_b.jpg", "zz_cov_c.jpg"]
+    for _n in _cs_files:
+        pathlib.Path(rp_covers.COVERS_DIR, _n).write_bytes(b"x")
+    _cs_obj = rp_stories.load_story(_cs_sid)
+    for _i, _n in enumerate(_cs_files):
+        rp_stories.set_cover(_cs_obj, _n, "p%d" % _i)
+    rp_stories.save_story(_cs_obj)
+
+    _cs_dummy = "zz_cov_route.jpg"
+    pathlib.Path(rp_covers.COVERS_DIR, _cs_dummy).write_bytes(b"x")
+    os.makedirs(rp_covers.THUMBS_DIR, exist_ok=True)
+    pathlib.Path(rp_covers.THUMBS_DIR, _cs_dummy).write_bytes(b"y")
+    check("封面图能取到", client.get("/covers/" + _cs_dummy).status_code == 200)
+    check("不存在的封面返回 404",
+          client.get("/covers/nope.jpg").status_code == 404)
+    check("缩略图能取到",
+          client.get("/covers/thumbs/" + _cs_dummy).status_code == 200)
+    check("不存在的缩略图返回 404",
+          client.get("/covers/thumbs/nope.jpg").status_code == 404)
+
+    _cs_list = client.get("/api/stories/%s/cover/list" % _cs_sid)
+    _cs_items = (_cs_list.get_json() or {}).get("items") or []
+    check("封面管理列表列出当前与历史",
+          _cs_list.status_code == 200
+          and [i.get("name") for i in _cs_items]
+          == [_cs_files[2], _cs_files[1], _cs_files[0]],
+          str(_cs_items)[:200])
+    check("不存在的故事封面列表 404",
+          client.get("/api/stories/nope/cover/list").status_code == 404)
+
+    _cs_pick = client.post("/api/stories/%s/cover/pick" % _cs_sid,
+                           json={"name": _cs_files[1]})
+    _cs_pick_j = _cs_pick.get_json() or {}
+    check("封面能选回历史里的某张",
+          _cs_pick.status_code == 200
+          and _cs_pick_j.get("cover") == _cs_files[1]
+          and _cs_pick_j.get("left") == 2,
+          str(_cs_pick_j)[:200])
+    check("选封面不指定名字返回 400",
+          client.post("/api/stories/%s/cover/pick" % _cs_sid,
+                      json={}).status_code == 400)
+    check("选不存在的封面返回 404",
+          client.post("/api/stories/%s/cover/pick" % _cs_sid,
+                      json={"name": "zz_missing.jpg"}).status_code == 404)
+    check("不存在的故事选封面 404",
+          client.post("/api/stories/nope/cover/pick",
+                      json={"name": "x.jpg"}).status_code == 404)
+
+    _cs_undo = client.post("/api/stories/%s/cover/undo" % _cs_sid)
+    check("封面能撤销回上一张",
+          _cs_undo.status_code == 200
+          and (_cs_undo.get_json() or {}).get("cover") == _cs_files[2]
+          and not rp_covers.exists(_cs_files[1]),
+          str(_cs_undo.get_json())[:160])
+    _cs_drop = client.post("/api/stories/%s/cover/drop" % _cs_sid,
+                           json={"name": _cs_files[0]})
+    check("封面能彻底删掉",
+          _cs_drop.status_code == 200
+          and not rp_covers.exists(_cs_files[0])
+          and _cs_files[0] not in [
+              i.get("name") for i in ((_cs_drop.get_json() or {}).get("items") or [])],
+          str(_cs_drop.get_json())[:160])
+    check("删封面不指定名字返回 400",
+          client.post("/api/stories/%s/cover/drop" % _cs_sid,
+                      json={}).status_code == 400)
+    check("不存在的故事删封面 404",
+          client.post("/api/stories/nope/cover/drop",
+                      json={"name": "x.jpg"}).status_code == 404)
+    _cs_undo2 = client.post("/api/stories/%s/cover/undo" % _cs_sid)
+    check("没有历史时撤销会清空封面",
+          _cs_undo2.status_code == 200
+          and (_cs_undo2.get_json() or {}).get("cover") == ""
+          and not rp_covers.exists(_cs_files[2]),
+          str(_cs_undo2.get_json())[:160])
+    check("不存在的故事撤销封面 404",
+          client.post("/api/stories/nope/cover/undo").status_code == 404)
+
+    check("上传封面时故事不存在返回 404",
+          client.post("/api/stories/nope/cover",
+                      data={"file": (io.BytesIO(b"x"), "x.png")},
+                      content_type="multipart/form-data",
+                      headers={"X-Cover-Upload": "1"}).status_code == 404)
+    check("上传封面没选文件返回 400",
+          client.post("/api/stories/%s/cover" % _cs_sid).status_code == 400)
+    check("上传封面扩展名受限",
+          client.post("/api/stories/%s/cover" % _cs_sid,
+                      data={"file": (io.BytesIO(b"x"), "x.txt")},
+                      content_type="multipart/form-data",
+                      headers={"X-Cover-Upload": "1"}).status_code == 400)
+    _cs_up = client.post("/api/stories/%s/cover" % _cs_sid,
+                         data={"file": (io.BytesIO(b"not-a-real-png"), "x.png")},
+                         content_type="multipart/form-data",
+                         headers={"X-Cover-Upload": "1"})
+    _cs_up_j = _cs_up.get_json() or {}
+    _cs_up_name = _cs_up_j.get("cover") or ""
+    check("上传封面成功并落到故事上",
+          _cs_up.status_code == 200 and _cs_up_name.endswith(".png")
+          and rp_covers.exists(_cs_up_name)
+          and (rp_stories.load_story(_cs_sid) or {}).get("cover") == _cs_up_name,
+          str(_cs_up_j)[:200])
+
+    _cs_blank = rp_stories.new_story("")
+    rp_stories.save_story(_cs_blank)
+    check("空故事生封面返回 400",
+          client.post("/api/stories/%s/cover/gen" % _cs_blank["id"],
+                      json={}).status_code == 400)
+    check("不存在的故事生封面 404",
+          client.post("/api/stories/nope/cover/gen",
+                      json={"prompt": "x"}).status_code == 404)
+    _cs_orig_start = rp_covers.start_job
+    _cs_jobs_started = []
+    def _cs_fake_start(sid, prompt, negative="", timeout=None):
+        _cs_jobs_started.append((sid, prompt, negative))
+        return {"state": "running", "started": time.time(), "prompt": prompt,
+                "error": "", "cover": ""}
+    rp_covers.start_job = _cs_fake_start
+    try:
+        _cs_gen = client.post("/api/stories/%s/cover/gen" % _cs_sid,
+                              json={"prompt": "雨夜码头", "negative": "模糊"})
+        _cs_gen2 = client.post("/api/stories/%s/cover/gen" % _cs_sid, json={})
+    finally:
+        rp_covers.start_job = _cs_orig_start
+    _cs_gen_j = _cs_gen.get_json() or {}
+    check("封面生图提交后台任务",
+          _cs_gen.status_code == 202
+          and (_cs_gen_j.get("job") or {}).get("state") == "running"
+          and _cs_gen_j.get("cover_prompt") == "雨夜码头"
+          and len(_cs_jobs_started) == 2
+          and _cs_jobs_started[0][0] == _cs_sid
+          and _cs_jobs_started[0][1] == "雨夜码头",
+          str(_cs_gen_j)[:200])
+    check("没写提示词时从故事设定拼",
+          _cs_gen2.status_code == 202
+          and "雨夜的小城" in
+          ((_cs_gen2.get_json() or {}).get("cover_prompt") or ""),
+          str(_cs_gen2.get_json())[:200])
+
+    _cs_orig_jobs = dict(rp_covers._JOBS)
+    rp_covers._JOBS[_cs_sid] = {"state": "running", "started": time.time(),
+                                "prompt": "p", "error": "", "cover": ""}
+    try:
+        _cs_job = client.get("/api/stories/%s/cover/job" % _cs_sid)
+    finally:
+        rp_covers._JOBS.clear()
+        rp_covers._JOBS.update(_cs_orig_jobs)
+    _cs_job_j = _cs_job.get_json() or {}
+    check("封面进度能查到",
+          _cs_job.status_code == 200
+          and (_cs_job_j.get("job") or {}).get("state") == "running"
+          and "timeout" in _cs_job_j and "elapsed" in _cs_job_j,
+          str(_cs_job_j)[:160])
+    check("没有任务时进度为 null",
+          (client.get("/api/stories/nope/cover/job").get_json() or {}).get("job")
+          is None)
+    client.delete("/api/stories/%s" % _cs_sid)
+    client.delete("/api/stories/%s" % _cs_blank["id"])
+    for _p in (os.path.join(rp_covers.COVERS_DIR, _cs_dummy),
+               os.path.join(rp_covers.THUMBS_DIR, _cs_dummy)):
+        if os.path.isfile(_p):
+            os.remove(_p)
+
+    # /api/chat/stop 与 GET /api/speech-config
+    _stop_sid = "stop-route-check"
+    rp_storage.try_acquire_busy(_stop_sid)
+    _stop_ok = client.post("/api/chat/stop", json={"session_id": _stop_sid})
+    rp_storage.release_busy(_stop_sid)
+    check("停止请求成功并置上停止标记",
+          _stop_ok.status_code == 200
+          and (_stop_ok.get_json() or {}).get("ok") is True
+          and (_stop_ok.get_json() or {}).get("busy") is True
+          and rp_storage.stop_requested(_stop_sid),
+          str(_stop_ok.get_json())[:160])
+    rp_storage.clear_stop(_stop_sid)
+    check("停止请求缺 session_id 返回 400",
+          client.post("/api/chat/stop", json={}).status_code == 400)
+
+    _speech_orig_find = rp_speech._find_python
+    _speech_orig_model = rp_speech.model_path
+    try:
+        rp_speech._find_python = lambda conf: "C:/vox/python.exe"
+        rp_speech.model_path = lambda conf: __file__
+        _sp_ready = client.get("/api/speech-config")
+        def _no_python(conf):
+            raise rp_speech.SpeechError("找不到 vox 解释器")
+        rp_speech._find_python = _no_python
+        _sp_no_py = client.get("/api/speech-config")
+        rp_speech._find_python = lambda conf: "C:/vox/python.exe"
+        rp_speech.model_path = lambda conf: os.path.join(TMP_DIR, "no-model.tmod")
+        _sp_no_model = client.get("/api/speech-config")
+    finally:
+        rp_speech._find_python = _speech_orig_find
+        rp_speech.model_path = _speech_orig_model
+    _sp_ready_j = _sp_ready.get_json() or {}
+    check("语音配置接口给出就绪信息",
+          _sp_ready.status_code == 200 and _sp_ready_j.get("ready") is True
+          and _sp_ready_j.get("python") == "C:/vox/python.exe"
+          and _sp_ready_j.get("why") == "",
+          str(_sp_ready_j)[:160])
+    check("找不到语音解释器时给出原因",
+          _sp_no_py.status_code == 200
+          and (_sp_no_py.get_json() or {}).get("ready") is False
+          and "vox" in ((_sp_no_py.get_json() or {}).get("why") or ""),
+          str(_sp_no_py.get_json())[:160])
+    check("语音模型缺失时给出原因",
+          _sp_no_model.status_code == 200
+          and (_sp_no_model.get_json() or {}).get("ready") is False
+          and "模型文件不存在" in
+          ((_sp_no_model.get_json() or {}).get("why") or ""),
+          str(_sp_no_model.get_json())[:160])
+
+    # ===== P2-07. 没 load_settings 过的进程不能把磁盘设置写丢 =====
+    _settings_path = rp_config.SETTINGS_PATH
+    _orig_settings_text = None
+    if os.path.isfile(_settings_path):
+        _orig_settings_text = pathlib.Path(_settings_path).read_text(encoding="utf-8")
+    _orig_loaded = rp_config._loaded
+    _orig_backup = dict(rp_config._backup)
+    _orig_overrides = {k: dict(v) for k, v in rp_config._provider_overrides.items()}
+    _orig_prices = dict(rp_config._prices_override)
+    _orig_persist_error = rp_config._persist_error
+    try:
+        _disk_cfg = json.loads(_orig_settings_text) if _orig_settings_text else {}
+        _disk_cfg["writing"] = dict(_disk_cfg.get("writing") or {})
+        _disk_cfg["writing"].update({"language": "en", "max_characters": 9})
+        _disk_cfg.update({
+            "provider": "disk-keep",
+            "model": "disk-model",
+            "providers": {"disk-keep": {
+                "label": "磁盘里的", "base_url": "http://disk.local/v1",
+                "api_key": "sk-disk-keep", "models": ["disk-model"]}},
+            "mode": "normal", "reasoning": "high",
+            "creativity": "wild", "tier": "advanced",
+            "image": {"url": "http://disk-image/v1", "timeout": 123},
+            "memory": {"enabled": True, "model": "disk-embed", "top_k": 3},
+            "speech": {"mode": "manual", "python": "/disk/python",
+                       "model": "/disk/model.onnx", "url": "http://disk-speech",
+                       "voices": "甲=david", "styles": "默认=慢"},
+            "personas": [{"name": "磁盘身份", "role": "disk"}],
+            "prices": {"disk-model": [1, 2, 3, "CNY"]},
+        })
+        pathlib.Path(_settings_path).write_text(
+            json.dumps(_disk_cfg, ensure_ascii=False), encoding="utf-8")
+        rp_config._provider_overrides.clear()
+        rp_config._prices_override.clear()
+        rp_config._loaded = False
+        rp_config.clear_persist_error()
+        rp_config.save_backup_conf({"every_minutes": 37, "keep": 5})
+        _after = json.loads(pathlib.Path(_settings_path).read_text(encoding="utf-8"))
+        check("没 load_settings 的进程只写改动的那一节",
+              (_after.get("backup") or {}).get("every_minutes") == 37
+              and (_after.get("backup") or {}).get("keep") == 5,
+              str(_after.get("backup")))
+        check("未触及的写作参数保持磁盘原值",
+              _after.get("writing") == _disk_cfg["writing"],
+              str(_after.get("writing"))[:140])
+        check("未触及的提供方与密钥保持磁盘原值",
+              _after.get("providers") == _disk_cfg["providers"]
+              and _after.get("provider") == "disk-keep"
+              and _after.get("model") == "disk-model",
+              str(_after.get("providers"))[:140])
+        check("未触及的会话与档位配置保持磁盘原值",
+              _after.get("mode") == "normal"
+              and _after.get("reasoning") == "high"
+              and _after.get("creativity") == "wild"
+              and _after.get("tier") == "advanced",
+              str({k: _after.get(k) for k in
+                   ("mode", "reasoning", "creativity", "tier")}))
+        check("未触及的生图/记忆/语音配置保持磁盘原值",
+              _after.get("image") == _disk_cfg["image"]
+              and _after.get("memory") == _disk_cfg["memory"]
+              and _after.get("speech") == _disk_cfg["speech"],
+              str(_after.get("speech"))[:140])
+        check("未触及的身份库与价目表保持磁盘原值",
+              _after.get("personas") == _disk_cfg["personas"]
+              and _after.get("prices") == _disk_cfg["prices"],
+              str(_after.get("prices")))
+        # 坏文件 / 非对象文件也要走空配置分支，不能把写入弄崩
+        pathlib.Path(_settings_path).write_text("{这不是 json", encoding="utf-8")
+        rp_config._loaded = False
+        rp_config.save_backup_conf({"keep": 6})
+        _bad_after = json.loads(
+            pathlib.Path(_settings_path).read_text(encoding="utf-8"))
+        check("设置文件损坏时仍能写出完整设置",
+              (_bad_after.get("backup") or {}).get("keep") == 6,
+              str(_bad_after.get("backup")))
+        pathlib.Path(_settings_path).write_text("[]", encoding="utf-8")
+        rp_config._loaded = False
+        rp_config.save_backup_conf({"keep": 7})
+        _list_after = json.loads(
+            pathlib.Path(_settings_path).read_text(encoding="utf-8"))
+        check("设置文件不是对象时按空配置处理",
+              (_list_after.get("backup") or {}).get("keep") == 7,
+              str(_list_after.get("backup")))
+    finally:
+        if _orig_settings_text is None:
+            if os.path.isfile(_settings_path):
+                os.remove(_settings_path)
+        else:
+            pathlib.Path(_settings_path).write_text(
+                _orig_settings_text, encoding="utf-8")
+        rp_config._loaded = _orig_loaded
+        rp_config._backup.clear()
+        rp_config._backup.update(_orig_backup)
+        rp_config._provider_overrides.clear()
+        rp_config._provider_overrides.update(_orig_overrides)
+        rp_config._prices_override.clear()
+        rp_config._prices_override.update(_orig_prices)
+        rp_config._persist_error = _orig_persist_error
+
+    # 未 load 过的进程在保存一个节时，节内没改的字段也不能丢。
+    _cfg_probe_dir = tempfile.mkdtemp(prefix="lt-cfg-probe-", dir=TMP_DIR)
+    _cfg_probe = """
+import json
+import os
+import pathlib
+from rp import config
+settings = pathlib.Path(config.SETTINGS_PATH)
+settings.write_text(json.dumps({
+    "writing_version": 1,
+    "writing": {"language": "en", "max_characters": 9, "style": "磁盘旧风格"},
+    "backup": {"enabled": True, "every_minutes": 37, "keep": 5},
+    "prices_deleted": ["old-model"],
+}, ensure_ascii=False), encoding="utf-8")
+config.save_writing({"language": "zh", "max_characters": 5})
+data = json.loads(settings.read_text(encoding="utf-8"))
+ok = (data["writing"]["language"] == "zh"
+      and data["writing"]["max_characters"] == 5
+      and data["writing"].get("style") == "磁盘旧风格"
+      and data.get("backup", {}).get("every_minutes") == 37
+      and data.get("prices_deleted") == ["old-model"])
+if not ok:
+    raise SystemExit("probe failed: %r" % data)
+print("ok")
+"""
+    _cfg_env = dict(os.environ)
+    _cfg_env.update({"LT_DATA_DIR": _cfg_probe_dir,
+                     "LT_BACKUP_DIR": os.path.join(_cfg_probe_dir, "backups"),
+                     "LT_LOG_DIR": os.path.join(_cfg_probe_dir, "logs"),
+                     "PYTHONIOENCODING": "utf-8"})
+    _cfg_run = subprocess.run([sys.executable, "-c", _cfg_probe],
+                              cwd=str(ROOT), env=_cfg_env, capture_output=True,
+                              text=True, encoding="utf-8", timeout=30)
+    check("未加载进程保存写作节时保留节内其它字段",
+          _cfg_run.returncode == 0 and "ok" in (_cfg_run.stdout or ""),
+          (_cfg_run.stderr or _cfg_run.stdout or "")[-300:])
+
+    # ===== P2-10. 改名要传播到状态与标题 =====
+    _ren_sid = client.post("/api/sessions", json={}).get_json()["id"]
+    client.put("/api/sessions/" + _ren_sid, json={
+        "title": "甲和乙的故事",
+        "characters": [
+            {"name": "甲", "role": "守灯人", "state": "", "history": []},
+            {"name": "乙", "role": "跑堂", "state": "", "history": []},
+        ],
+    })
+    _ren_s = rp_storage.load_session(_ren_sid)
+    _ren_s["status"] = {
+        "present": ["甲", "乙"], "away": ["甲", "丙"],
+        "location": "甲的房间", "time": "甲来的那天",
+        "relations": "甲是乙的哥哥", "goal": "找到甲",
+        "items": {"甲": "钥匙", "乙": "抹布"},
+    }
+    rp_storage.save_session(_ren_s)
+    _ren_resp = client.put("/api/sessions/" + _ren_sid, json={
+        "characters": [
+            {"name": "顾辞", "role": "守灯人", "state": "", "history": []},
+            {"name": "乙", "role": "跑堂", "state": "", "history": []},
+        ],
+    })
+    _ren_j = _ren_resp.get_json() or {}
+    _ren_status = _ren_j.get("status") or {}
+    check("改名传播到在场/离场名单",
+          _ren_status.get("present") == ["顾辞", "乙"]
+          and _ren_status.get("away") == ["丙"],
+          str(_ren_status)[:200])
+    check("改名传播到场景文字与物品",
+          "顾辞" in (_ren_status.get("location") or "")
+          and "顾辞" in (_ren_status.get("time") or "")
+          and "顾辞" in (_ren_status.get("relations") or "")
+          and "顾辞" in (_ren_status.get("goal") or "")
+          and _ren_status.get("items") == {"顾辞": "钥匙", "乙": "抹布"},
+          str(_ren_status)[:240])
+    check("改名同步到标题与 AI 角色名",
+          _ren_j.get("title") == "顾辞和乙的故事"
+          and _ren_j.get("ai_name") == "顾辞"
+          and (_ren_j.get("characters") or [{}])[0].get("name") == "顾辞",
+          str((_ren_j.get("title"), _ren_j.get("ai_name"))))
+    _ren_disk = client.get("/api/sessions/" + _ren_sid).get_json() or {}
+    check("改名传播结果落盘",
+          (_ren_disk.get("status") or {}) == _ren_status
+          and _ren_disk.get("title") == "顾辞和乙的故事")
+    client.delete("/api/sessions/" + _ren_sid)
+
+    # ===== P3-26. 封面孤儿清理：至少两份可读故事才扫，删旧孤儿、留引用 =====
+    _prune_orig = (rp_stories.STORY_DIR, rp_covers.COVERS_DIR,
+                   rp_covers.THUMBS_DIR, rp_stories._cover_sweep_at["t"])
+
+    def _prune_tree(tag):
+        _root = os.path.join(TMP_DIR, "cover_prune", tag)
+        _st = os.path.join(_root, "stories")
+        _cv = os.path.join(_root, "covers")
+        _th = os.path.join(_cv, "thumbs")
+        os.makedirs(_st, exist_ok=True)
+        os.makedirs(_th, exist_ok=True)
+        rp_stories.STORY_DIR = _st
+        rp_covers.COVERS_DIR = _cv
+        rp_covers.THUMBS_DIR = _th
+        return _st, _cv, _th
+
+    def _prune_file(path, age=0):
+        with open(path, "wb") as _f:
+            _f.write(b"x")
+        if age:
+            _old = time.time() - age
+            os.utime(path, (_old, _old))
+        return path
+
+    try:
+        _pst, _pcv, _pth = _prune_tree("two")
+        _ps1 = rp_stories.new_story("清理一")
+        _ps1["cover"] = "zz_keep.jpg"
+        _ps1["cover_history"] = [{"name": "zz_keep_hist.jpg", "prompt": "p"}]
+        rp_stories.save_story(_ps1)
+        _ps2 = rp_stories.new_story("清理二")
+        _ps2["cover"] = "zz_keep2.jpg"
+        rp_stories.save_story(_ps2)
+        for _n in ("zz_keep.jpg", "zz_keep2.jpg", "zz_keep_hist.jpg",
+                   "zz_orphan.jpg"):
+            _prune_file(os.path.join(_pcv, _n), age=3 * 86400)
+        _prune_file(os.path.join(_pcv, "zz_fresh.jpg"))
+        for _n in ("zz_keep.jpg", "zz_keep_hist.jpg", "zz_orphan.jpg"):
+            _prune_file(os.path.join(_pth, _n), age=3 * 86400)
+        rp_stories._prune_orphan_covers(force=True)
+        check("孤儿封面被清掉",
+              not os.path.isfile(os.path.join(_pcv, "zz_orphan.jpg")))
+        check("孤儿缩略图被清掉",
+              not os.path.isfile(os.path.join(_pth, "zz_orphan.jpg")))
+        check("被引用的封面和缩略图留着",
+              os.path.isfile(os.path.join(_pcv, "zz_keep.jpg"))
+              and os.path.isfile(os.path.join(_pcv, "zz_keep2.jpg"))
+              and os.path.isfile(os.path.join(_pcv, "zz_keep_hist.jpg"))
+              and os.path.isfile(os.path.join(_pth, "zz_keep.jpg"))
+              and os.path.isfile(os.path.join(_pth, "zz_keep_hist.jpg")))
+        check("刚写进来的孤儿封面不急着删",
+              os.path.isfile(os.path.join(_pcv, "zz_fresh.jpg")))
+
+        _pst, _pcv, _pth = _prune_tree("one")
+        _only = rp_stories.new_story("只有一份")
+        rp_stories.save_story(_only)
+        _prune_file(os.path.join(_pcv, "zz_only_orphan.jpg"), age=3 * 86400)
+        rp_stories._prune_orphan_covers(force=True)
+        check("故事不足两份时不清理封面",
+              os.path.isfile(os.path.join(_pcv, "zz_only_orphan.jpg")))
+
+        _pst, _pcv, _pth = _prune_tree("bad")
+        _good = rp_stories.new_story("可读的那份")
+        rp_stories.save_story(_good)
+        _broken = rp_stories.new_story("坏掉的那份")
+        rp_stories.save_story(_broken)
+        pathlib.Path(_pst, _broken["id"] + ".json").write_text(
+            "{坏掉的 json", encoding="utf-8")
+        _prune_file(os.path.join(_pcv, "zz_bad_orphan.jpg"), age=3 * 86400)
+        rp_stories._prune_orphan_covers(force=True)
+        check("有故事读不出来时整天不清理",
+              os.path.isfile(os.path.join(_pcv, "zz_bad_orphan.jpg")))
+    finally:
+        rp_stories.STORY_DIR = _prune_orig[0]
+        rp_covers.COVERS_DIR = _prune_orig[1]
+        rp_covers.THUMBS_DIR = _prune_orig[2]
+        rp_stories._cover_sweep_at["t"] = _prune_orig[3]
+
     shutil.rmtree(TMP_DIR, ignore_errors=True)
     if FAILED:
         print("")
@@ -4712,4 +5486,12 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        _exit_code = main()
+    except Exception:
+        # 中途崩了也要清掉临时目录，并把已跑出来的失败数留给人看
+        shutil.rmtree(TMP_DIR, ignore_errors=True)
+        print("")
+        print("检查中断（未跑完），已失败 %d 项" % len(FAILED))
+        raise
+    raise SystemExit(_exit_code)

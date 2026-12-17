@@ -10,12 +10,12 @@ import os
 import struct
 import zlib
 
+from .characters import LORE_MAX
 from .stories import PLACEHOLDER
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 CARD_KEYWORDS = ("chara", "ccv3")
 MAX_CARD_TEXT = 8 * 1024 * 1024   # 解压上限：上传限 2 MB，给 4 倍余量挡解压炸弹
-LORE_MAX = 40                    # 跟 characters.LORE_MAX / 设定面板对齐
 
 # 统一结构里的文本字段（只用于解析）
 TEXT_KEYS = ("name", "description", "personality", "scenario", "first_mes",

@@ -211,6 +211,7 @@ def _live_thumb(name):
     return cover_store.url_thumb(name)
 
 def list_stories():
+    _prune_orphan_covers()
     with _lock:
         try:
             files = [f for f in os.listdir(STORY_DIR) if f.endswith(".json")]
@@ -234,6 +235,40 @@ def list_stories():
             })
     items.sort(key=lambda x: x["updated_at"], reverse=True)
     return items
+
+_cover_sweep_at = {"t": 0.0}
+COVER_SWEEP_AT = 86400
+COVER_ORPHAN_AGE = 86400
+
+def _prune_orphan_covers(force=False):
+    """清掉没有故事引用的旧封面。一天一次，读不全故事就跳过。
+
+    删除封面是不可逆的，所以宁可不扫也不在故事目录搬动/损坏时误删：
+    至少要有两份能读出来的故事，任何一份读失败就整天不扫。"""
+    now = time.time()
+    if not force and now - _cover_sweep_at["t"] < COVER_SWEEP_AT:
+        return
+    _cover_sweep_at["t"] = now
+    try:
+        files = [f for f in os.listdir(STORY_DIR) if f.endswith(".json")]
+        if len(files) < 2:
+            return
+        stories = []
+        for fn in files:
+            story = load_story(fn[:-5])
+            if not story:
+                return
+            stories.append(story)
+        refs = set()
+        for story in stories:
+            refs.add(story.get("cover") or "")
+            for h in (story.get("cover_history") or []):
+                if isinstance(h, dict):
+                    refs.add(h.get("name") or "")
+        from . import covers as cover_store
+        cover_store.prune_unreferenced(refs, COVER_ORPHAN_AGE)
+    except OSError:
+        pass
 
 def delete_story(sid):
     path = story_path(sid)

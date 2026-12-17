@@ -14,13 +14,13 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
     rp/llm.py                   与模型通信：流式解析、重试、剥离思考与状态残渣
     rp/prompts/                 提示词：system 怎么拼、状态格式、规则文案
     rp/characters.py            回合解析：把模型输出拆成旁白/台词/状态/新角色
-rp/cards.py                 角色卡转换：PNG 文本块 / JSON（V1-V3）解析成故事草稿；故事导出为 V2 卡
+    rp/cards.py                 角色卡转换：PNG 文本块 / JSON（V1-V3）解析成故事草稿；故事导出为 V2 卡
     rp/context.py               上下文长度计算与压缩
     rp/memory.py                长期记忆：旧对话切片、Ollama 嵌入与检索
     rp/storage.py               会话 JSON 读写 + 每会话一把锁
     rp/stories.py               故事 JSON 读写、建局时快照给会话
     rp/snapshots.py             存档点
-    rp/covers.py                封面：上传落盘、缩略图、后台生图任务
+    rp/covers.py                封面：上传落盘、缩略图、后台生图任务、孤儿文件清理
     rp/backup.py                data/ 打包成 zip
     rp/speech.py                语音朗读：文本分句、调 vox 子进程、合成 wav
     rp/vox_worker.py            vox 常驻合成进程（3.13，stdin/stdout 一行一个 JSON）

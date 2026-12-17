@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+import functools
 
 import requests
 from flask import Flask
@@ -287,6 +288,33 @@ _speech = dict(SPEECH_DEFAULTS)
 _speech_cache = True
 _backup = dict(BACKUP_DEFAULTS)
 _loaded = False        # load_settings 跑过没有：没跑过就不敢覆盖磁盘配置
+
+_dirty = set()
+_partial = False      # 本次进程是先读盘再改某一节：只把脏节写回，别覆盖其它节
+
+def _dirty_sections(*sections):
+    """没 load 过的进程先读盘，再只把真正改过的这几节写回磁盘。"""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            global _partial
+            if not _loaded:
+                load_settings()
+                _partial = True
+            # 正常服务启动时就 load 过，内存里是全量配置，不需要记脏；
+            # 只有按需读盘的进程才挑真正改过的节写回。
+            mark = _partial
+            fresh = set(sections) - _dirty if mark else set()
+            if mark:
+                _dirty.update(sections)
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                if mark:
+                    _dirty.difference_update(fresh)
+                raise
+        return wrapper
+    return deco
 # 我的身份库（persona）：一组组「我扮演的角色」预设，同名覆盖；存 settings.json
 PERSONAS_MAX = 40
 PERSONA_LIMITS = {"name": 60, "role": 4000, "state": 2000, "voice": 40, "style": 40}
@@ -397,6 +425,7 @@ def _clean_rows(rows):
     return clean
 
 
+@_dirty_sections("prices", "prices_deleted")
 def save_prices(data, persist=True, replace=False):
     """接受 {模型名: [输入, 输出, 缓存]} 或 {"模型名 输入 输出 缓存"} 的文本。
 
@@ -523,6 +552,7 @@ def _clean_persona(data):
         raise ValueError("身份名不能空")
     return out
 
+@_dirty_sections("personas")
 def save_persona(data, persist=True):
     """按名字覆盖或新增，返回整库。"""
     global _personas
@@ -539,6 +569,7 @@ def save_persona(data, persist=True):
         persist_settings()
     return snapshot
 
+@_dirty_sections("personas")
 def delete_persona(name, persist=True):
     """按名字删一条；找不到不算错。"""
     global _personas
@@ -564,6 +595,7 @@ def creativity():
 def creativity_temp(level=None):
     return CREATIVITY_TEMP.get(level or creativity(), CREATIVITY_TEMP["standard"])
 
+@_dirty_sections("creativity")
 def save_creativity(value, persist=True):
     global _creativity
     if value not in CREATIVITY_LEVELS:
@@ -578,6 +610,7 @@ def tier():
     with _model_lock:
         return _tier
 
+@_dirty_sections("tier")
 def save_tier(value, persist=True):
     global _tier
     if value not in TIERS:
@@ -623,6 +656,7 @@ def backup_conf():
     with _model_lock:
         return dict(_backup)
 
+@_dirty_sections("backup")
 def save_backup_conf(data):
     global _backup
     if not isinstance(data, dict):
@@ -651,6 +685,7 @@ def image_conf():
     with _model_lock:
         return dict(_image)
 
+@_dirty_sections("image")
 def save_image_conf(data):
     if not isinstance(data, dict):
         return image_conf()
@@ -674,6 +709,7 @@ def memory_conf():
         return dict(_memory)
 
 
+@_dirty_sections("memory")
 def save_memory(data, persist=True):
     if not isinstance(data, dict):
         return memory_conf()
@@ -699,6 +735,7 @@ def speech_conf():
     with _model_lock:
         return dict(_speech)
 
+@_dirty_sections("speech")
 def save_speech_conf(data):
     if not isinstance(data, dict):
         return speech_conf()
@@ -731,6 +768,7 @@ def save_speech_conf(data):
     persist_settings()
     return snapshot
 
+@_dirty_sections("reasoning")
 def save_reasoning(value, persist=True):
     global _reasoning
     if value not in REASONING_LEVELS:
@@ -755,6 +793,7 @@ def mode_for(sess):
     value = (sess or {}).get("mode")
     return value if value in MODES else mode_of()
 
+@_dirty_sections("writing", "mode", "reasoning", "creativity", "tier")
 def reset_settings():
     """把写作参数、模式、档位、思考强度、创意程度恢复出厂。
 
@@ -771,6 +810,7 @@ def reset_settings():
     persist_settings()
     return writing()
 
+@_dirty_sections("mode")
 def save_mode(value, persist=True):
     global _mode
     if value not in MODES:
@@ -785,6 +825,7 @@ def writing():
     with _model_lock:
         return dict(_writing)
 
+@_dirty_sections("writing")
 def save_writing(data, persist=True):
     """只改真的给了值的项；空串/0 视为「这次不动」，否则一次误传就把参数压到下限。"""
     with _model_lock:
@@ -903,34 +944,43 @@ def clear_persist_error():
 
 
 def persist_settings():
-    global _persist_error
+    global _persist_error, _partial
     # 没跑过 load_settings 的进程（命令行小脚本、单元检查）内存里全是默认值，
     # 直接写盘会把用户真实的自定义提供方、api_key、写作参数一起抹掉。
     # 这种进程只写它真正改过的那一项，其余沿磁盘原值。
-    prev = {} if _loaded else _read_disk_settings()
+    partial = _partial
+    prev = _read_disk_settings() if (not _loaded or partial) else {}
+    def pick(name, mem):
+        if (not partial and _loaded) or name in _dirty:
+            return mem
+        disk = prev.get(name)
+        return mem if disk is None else disk
+
     payload = {
-        "provider": _model_state["provider"] if _loaded else (prev.get("provider") or DEFAULT_PROVIDER),
-        "model": _model_state["model"] if _loaded else (prev.get("model") or ""),
-        "providers": _provider_overrides or (prev.get("providers") or {}),
-        "writing": prev.get("writing") or _writing,
+        "provider": pick("provider", _model_state["provider"]),
+        "model": pick("model", _model_state["model"]),
+        "providers": pick("providers", _provider_overrides),
+        "writing": pick("writing", _writing),
         "writing_version": 1,
-        "mode": prev.get("mode") or _mode,
-        "reasoning": prev.get("reasoning") or _reasoning,
-        "creativity": prev.get("creativity") or _creativity,
-        "tier": prev.get("tier") or _tier,
-        "backup": _backup,
-        "prices": _prices_override or (prev.get("prices") or {}),
-        "prices_deleted": sorted(_prices_deleted),
-        "image": _image if _loaded else (prev.get("image") or dict(IMAGE_DEFAULTS)),
-        "memory": _memory if _loaded else (prev.get("memory") or dict(MEMORY_DEFAULTS)),
-        "speech": _speech if _loaded else (prev.get("speech") or dict(SPEECH_DEFAULTS)),
-        "personas": _personas if _loaded else (prev.get("personas") or []),
+        "mode": pick("mode", _mode),
+        "reasoning": pick("reasoning", _reasoning),
+        "creativity": pick("creativity", _creativity),
+        "tier": pick("tier", _tier),
+        "backup": pick("backup", _backup),
+        "prices": pick("prices", _prices_override),
+        "prices_deleted": pick("prices_deleted", sorted(_prices_deleted)),
+        "image": pick("image", _image),
+        "memory": pick("memory", _memory),
+        "speech": pick("speech", _speech),
+        "personas": pick("personas", _personas),
     }
     tmp = "%s.%s.tmp" % (SETTINGS_PATH, uuid.uuid4().hex[:8])
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp, SETTINGS_PATH)
+        _dirty.clear()
+        _partial = False
         return True
     except OSError as exc:
         _persist_error = str(exc)
@@ -946,6 +996,7 @@ def persist_settings():
 def load_settings():
     global _loaded
     _loaded = True
+    _dirty.clear()
     try:
         with open(SETTINGS_PATH, encoding="utf-8") as f:
             data = json.load(f) or {}
@@ -1084,6 +1135,7 @@ def load_settings():
         _model_state["provider"] = DEFAULT_PROVIDER
         _model_state["model"] = DEFAULT_MODEL
 
+@_dirty_sections("provider", "model")
 def set_current_model(provider, model):
     provider = (provider or DEFAULT_PROVIDER).strip()
     model = (model or "").strip()
@@ -1102,6 +1154,7 @@ def set_current_model(provider, model):
     persist_settings()
     return provider, model
 
+@_dirty_sections("providers")
 def save_provider(pid, data):
     if not pid:
         raise ValueError("提供方 id 不能为空")
@@ -1135,6 +1188,7 @@ def save_provider(pid, data):
     persist_settings()
     return provider_public(pid)
 
+@_dirty_sections("providers", "provider", "model")
 def delete_provider(pid):
     """只删自己加的；内置的删了没意义，下次启动又回来。"""
     if pid in PROVIDERS:

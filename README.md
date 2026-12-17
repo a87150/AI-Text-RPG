@@ -48,7 +48,7 @@ cmd 写法是 `set PORT=8080 && python lt.py`。
 
 连云端也行：设置 → 文本模型里填 OpenAI 兼容的 base_url 和 Key。DeepSeek 填 `https://api.deepseek.com/v1` + `deepseek-chat`，两者都是 OpenAI 兼容协议，不需要额外代码。
 
-自检（五秒左右；只探测本机 Ollama，不发其它网络请求）：
+自检（十秒内；只探测本机 Ollama，不发其它网络请求）：
 
 ```bash
 python check.py

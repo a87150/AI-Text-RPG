@@ -409,6 +409,45 @@ def drop(name):
         except OSError:
             pass
 
+def prune_unreferenced(referenced, min_age=86400):
+    """删掉没有被任何故事引用的旧封面和缩略图。
+
+    只删超过 min_age 秒的文件：生图/上传刚写进 covers、故事 JSON 还没保存时，
+    这些文件暂时没有引用，不能当垃圾清。调用方要先确认故事列表读全了。"""
+    keep = {str(n) for n in (referenced or ()) if n}
+    cutoff = time.time() - max(0, min_age)
+    try:
+        names = os.listdir(COVERS_DIR)
+    except OSError:
+        return
+    for name in names:
+        if name in keep:
+            continue
+        full = os.path.join(COVERS_DIR, name)
+        if not os.path.isfile(full):
+            continue
+        try:
+            if os.path.getmtime(full) > cutoff:
+                continue
+            drop(name)
+        except OSError:
+            pass
+    # 缩略图为每张原图另存一份 JPEG；原图没了，对应的小图也顺手清掉
+    keep_stems = {os.path.splitext(n)[0] for n in keep}
+    try:
+        thumbs = os.listdir(THUMBS_DIR)
+    except OSError:
+        return
+    for name in thumbs:
+        if os.path.splitext(name)[0] in keep_stems:
+            continue
+        full = os.path.join(THUMBS_DIR, name)
+        try:
+            if os.path.isfile(full) and os.path.getmtime(full) <= cutoff:
+                os.unlink(full)
+        except OSError:
+            pass
+
 def is_thumb(name):
     """只放行 thumbs 目录里实存的文件名（不含路径）。"""
     if not name or os.path.basename(name) != name:
