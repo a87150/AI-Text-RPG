@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>代面 · RP Chat</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <link rel="stylesheet" href="/static/css/app.css">
 <script>
 /* 启动阶段任何一行抛错，后面的事件绑定就全不执行了，表现出来就是
@@ -662,7 +663,7 @@ window.addEventListener('unhandledrejection', function (e) {
     <details class="prefs-sec" data-sec="backup">
       <summary>备份</summary>
       <div class="prefs-body">
-        <div class="hint">把 data/ 整个打包成 zip 存到 backups/。包里的 API Key 会被抹掉，所以可以放心挪走。</div>
+        <div class="hint">把 data/ 打包成 zip 存到 backups/。长期记忆索引能从会话重建，不进包；定时备份在内容没变时会跳过。包里的 API Key 会被抹掉，所以可以放心挪走。</div>
         <div class="prefs-actions">
           <span class="prefs-note" id="backup-msg"></span>
           <button type="button" class="prefs-now" id="btn-backup-now">立即备份</button>

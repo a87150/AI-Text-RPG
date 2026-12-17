@@ -14,7 +14,7 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
     rp/llm.py                   与模型通信：流式解析、重试、剥离思考与状态残渣
     rp/prompts/                 提示词：system 怎么拼、状态格式、规则文案
     rp/characters.py            回合解析：把模型输出拆成旁白/台词/状态/新角色
-    rp/cards.py                 角色卡导入：PNG 文本块 / JSON（V1-V3）解析成故事草稿
+rp/cards.py                 角色卡转换：PNG 文本块 / JSON（V1-V3）解析成故事草稿；故事导出为 V2 卡
     rp/context.py               上下文长度计算与压缩
     rp/memory.py                长期记忆：旧对话切片、Ollama 嵌入与检索
     rp/storage.py               会话 JSON 读写 + 每会话一把锁
@@ -22,6 +22,9 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
     rp/snapshots.py             存档点
     rp/covers.py                封面：上传落盘、缩略图、后台生图任务
     rp/backup.py                data/ 打包成 zip
+    rp/speech.py                语音朗读：文本分句、调 vox 子进程、合成 wav
+    rp/vox_worker.py            vox 常驻合成进程（3.13，stdin/stdout 一行一个 JSON）
+    rp/metrics.py               事件日志与最近一次请求的指标
     rp/config.py                常量、模型配置、写作参数、档位、持久化
 
 依赖方向总体是单向的：api 汇总各模块，下层之间按职责互相调用但没有循环。
@@ -44,7 +47,7 @@ Flask 提供 JSON/SSE 接口，前端是零构建的原生 ES modules，所有�
 8. **回传**：done 事件带上下文占用、角色表、状态，前端据此重绘。
 9. **后台压缩**：background_compress(sid) 在线程里跑，不阻塞这次响应。
 
-SSE 事件类型：speaker（这轮谁说话）、thinking（模型的思考，可折叠）、delta（正文增量）、retry（重试中，带次数）、result、final、done、error。
+SSE 事件类型：speaker（这轮谁说话）、thinking（模型的思考，可折叠）、delta（正文增量）、retry（重试中，带次数）、done、error；`/api/enhance` 另有 result。`final` 是内部事件，不会出现在 SSE 里。
 
 ## 封面生成的一轮
 
@@ -96,4 +99,4 @@ by_session 按会话分开记。context_info 传 sid 进去，面板只读这一
 
 ## 快照
 
-snapshots.py 把整个会话 JSON 复制到 data/snapshots/<会话 id>/<时间戳>-<原因>.json。触发点：每 15 轮一次、每次改设定前一次。每个会话只留最近 10 份。回滚时整体替换；生成中会拒绝（409），以免覆盖正在写的回合。
+snapshots.py 把整个会话 JSON 复制到 data/snapshots/<会话 id>/<时间戳>-<原因>.json。触发点：每 15 轮一次、每次压缩前、每次改设定前，以及回滚前再留一份。每个会话只留最近 10 份。回滚时按原因分流：`settings` 快照只还原设定（运行态保留现状，角色卡按名字/位置合并），其余（`turn`、`compress`、`restore` 等）整份覆盖；生成中会拒绝（409），以免覆盖正在写的回合。

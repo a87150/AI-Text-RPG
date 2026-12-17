@@ -5,7 +5,7 @@ import time
 
 from .characters import role_labels
 from . import metrics
-from .config import MAX_ENHANCE_ATTEMPTS, app, tier_limits, writing
+from .config import app, tier_limits, writing
 from .llm import model_text
 from .prompts import _tokens, build_context_debug, build_summary_prompt
 from .snapshots import snapshot
@@ -78,12 +78,17 @@ def context_info(sess):
     sess = sess or {}
     msgs = sess.get("messages") or []
     comp = sess.get("compress") or {}
+    body = context_tokens(sess)
     try:
         debug = build_context_debug(sess)
+        # total_tokens 会再拼一次整份系统提示词（含记忆检索）；这里直接复用
+        # 已经拼好的 debug，整次 context_info 只构建一遍
+        used = body + _tokens(debug.get("system") or "")
     except Exception:      # 检查器坏了也不能挡住正常对话
         debug = {}
+        used = body
     return {
-        "used": total_tokens(sess),
+        "used": used,
         "limit": writing()["context_limit"],
         "debug": debug,
         "messages": len(msgs),
@@ -205,11 +210,17 @@ def compress_session(sid, force=False, max_attempts=2):
 
 _compress_fail_at = {}       # sid -> 上次失败时间
 _COMPRESS_RETRY_SECS = 300  # 失败了先歇五分钟，别每轮都白调一次模型
+_compress_guard = threading.Lock()
+_compress_inflight = set()   # 同一会话正在压缩，别并发再调一次模型
 
 def background_compress(sid):
     last = _compress_fail_at.get(sid)
     if last and time.time() - last < _COMPRESS_RETRY_SECS:
         return
+    with _compress_guard:
+        if sid in _compress_inflight:
+            return
+        _compress_inflight.add(sid)
 
     def worker():
         try:
@@ -223,4 +234,12 @@ def background_compress(sid):
         except Exception as exc:
             _compress_fail_at[sid] = time.time()
             app.logger.warning("后台压缩异常：%s", exc)
-    threading.Thread(target=worker, daemon=True).start()
+        finally:
+            with _compress_guard:
+                _compress_inflight.discard(sid)
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except Exception:
+        with _compress_guard:
+            _compress_inflight.discard(sid)
+        raise

@@ -9,10 +9,10 @@ import re
 from difflib import SequenceMatcher
 from string import Template
 
-from ..characters import (ensure_characters, guess_name, role_labels, scene_split,
+from ..characters import (ensure_characters, role_labels, scene_split,
                           state_cells, talkativeness_of, TALK_DEFAULT)
 from .. import memory as memory_store
-from ..config import (RATING_LINES, STYLE_PRESETS, creativity, gen_defaults, mode_for,
+from ..config import (RATING_LINES, STYLE_PRESETS, creativity, mode_for,
                       tier, tier_limits, writing)
 from ..llm import strip_status_leaks, strip_thinking
 from ..stories import PLACEHOLDER, fill_names
@@ -78,6 +78,10 @@ def clip(text, limit, tail="…"):
         if pos >= limit * 0.6:
             return head[:pos + 1] + tail
     return head.rstrip("，、, ") + tail
+
+# 世界观进 system prompt 前的硬上限。角色卡里上百万字的 system_prompt 会被
+# 折进 world，全喂给模型既挤爆上下文窗口，模型也只读得进开头一小段。
+WORLD_MAX_CHARS = 20000
 
 _GEN_GROUP = {"character": "role", "user_role": "role",
               "world": "world", "opening": "open"}
@@ -389,7 +393,9 @@ def build_system_prompt(sess, speaker=None, parts_out=None):
     # 主角 = 用户扮演的角色。不是角色表第一位（那是 AI 扮演的人）
     lead = (sess.get("user_name") or "").strip()
     if sess.get("world"):
-        add("world", "【故事背景与世界观】" + "\n" + fill_names(sess["world"], lead))
+        add("world", "【故事背景与世界观】" + "\n"
+            + clip(fill_names(sess["world"], lead), WORLD_MAX_CHARS,
+                   "…（世界观还有后续，此处已截断）"))
     add("characters", build_character_block(chars, speaker, sess.get("status")))
     if sess.get("user_role"):
         who = ("【%s（和你说话的人）】" % user_name) if mode == "rp" else ("【用户扮演的角色：%s】" % user_name)
@@ -645,6 +651,23 @@ def timeline_hint(sess):
     return ("（上一轮结束时是「%s」。本轮时间要从那里自然往下走；"
             "跨度大就在正文里交代清过了多久、天色怎么变的。）" % time)
 
+def message_segments(msg):
+    """一条消息里的全部角色发言：[(speaker, text)]。
+
+    一轮里可能几个人各说一段，存在 msg["lines"]；老消息没有 lines，
+    只有一个 speaker + content，调用方按老样子回退。
+    """
+    lines = msg.get("lines") if isinstance(msg, dict) else None
+    out = []
+    for line in lines if isinstance(lines, list) else []:
+        if not isinstance(line, dict):
+            continue
+        text = str(line.get("text") or "").strip()
+        if not text:
+            continue
+        out.append((str(line.get("speaker") or "").strip(), text))
+    return out
+
 def build_messages(sess, speaker=None):
     """历史消息还原成「旁白 + 角色」的形式，让模型明白谁说过什么。"""
     messages = [{"role": "system", "content": build_system_prompt(sess, speaker)}]
@@ -671,16 +694,26 @@ def build_messages(sess, speaker=None):
     for m in history:
         content = m.get("content") or ""
         narrator = m.get("narrator") or ""
+        segs = message_segments(m)
         # 一般模式的回复正文全在 narrator 里，content 是空的。
         # 早先这里只看 content，等于把 AI 写过的每一段都丢了——模型看不到
         # 自己上一轮说了什么，每轮都从头起笔，用多好的模型都救不回来。
-        if not content and not narrator:
+        if not content and not narrator and not segs:
             continue
         if m.get("role") == "user":
             if content:
                 messages.append({"role": "user", "content": content})
         elif m.get("role") == "assistant":
             narrator = m.get("narrator") or ""
+            if segs:
+                # 一轮多角色：content 只有第一段，必须把 lines 里每一段都带上，
+                # 不然模型看不到别人刚说过什么
+                head = "【旁白】%s\n" % narrator if narrator else ""
+                body = "\n".join(
+                    ("【%s】%s" % (who, text)) if who else text
+                    for who, text in segs)
+                messages.append({"role": "assistant", "content": head + body})
+                continue
             if not content and narrator:      # 一般模式：整段叙述都记在 narrator 里
                 messages.append({"role": "assistant", "content": narrator})
                 continue

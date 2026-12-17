@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""离线自检：不访问 Ollama / 云端，只验证存储、统计与配置的核心不变量。
+"""自检：验证存储、统计与配置的核心不变量；会探测本机 Ollama，
+不调用云端模型。
 
 用法：python check.py
 """
@@ -11,6 +12,7 @@ import pathlib
 import shutil
 import socket
 import tempfile
+import time
 import urllib.parse
 import zipfile
 
@@ -41,20 +43,34 @@ import rp.cards as rp_cards  # noqa: E402
 
 FAILED = []
 
-def _png_card(card, keyword="chara"):
-    """造一张最小 PNG 角色卡：一个 tEXt 文本块 + IEND，用来测 PNG 解析。"""
-    import base64
+def _png_chunk(kind, data):
     import struct
     import zlib
+    return (struct.pack(">I", len(data)) + kind + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
+
+def _png_text_chunk(keyword, text, method="tEXt"):
+    """造一个 chara 文本块；text 是已经 base64 过的正文。"""
+    import zlib
+    raw = text if isinstance(text, bytes) else text.encode("utf-8")
+    key = keyword.encode("ascii")
+    if method == "tEXt":
+        payload = key + b"\0" + raw
+    elif method == "zTXt":
+        payload = key + b"\0\0" + zlib.compress(raw)
+    elif method == "iTXt":
+        # 压缩标志=1、压缩方式=0，语言和翻译关键字都留空
+        payload = key + b"\0\x01\x00\0\0" + zlib.compress(raw)
+    else:
+        raise ValueError(method)
+    return _png_chunk(method.encode("ascii"), payload)
+
+def _png_card(card, keyword="chara", method="tEXt"):
+    """造一张最小 PNG 角色卡：一个文本块 + IEND，用来测 PNG 解析。"""
+    import base64
     text = base64.b64encode(json.dumps(card, ensure_ascii=False).encode("utf-8"))
-    payload = keyword.encode("ascii") + b"\0" + text
-
-    def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data
-                + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"tEXt", payload)
-            + chunk(b"IEND", b""))
+    return (b"\x89PNG\r\n\x1a\n" + _png_text_chunk(keyword, text, method)
+            + _png_chunk(b"IEND", b""))
 
 def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + ((" :: " + str(detail)) if detail and not ok else ""))
@@ -629,6 +645,27 @@ def main():
           "attachment" in (_story_exp.headers.get("Content-Disposition") or "")
           and _story_exp.headers.get("Content-Disposition", "").endswith(".json"),
           _story_exp.headers.get("Content-Disposition"))
+    _st_data = _story_payload.get("data") or {}
+    _st_book = _st_data.get("character_book") or {}
+    check("故事导出同时是 SillyTavern V2 角色卡",
+          _story_payload.get("spec") == "chara_card_v2"
+          and _story_payload.get("spec_version") == "2.0"
+          and _st_data.get("name") == "甲"
+          and _st_data.get("first_mes") == "门开了。"
+          and isinstance(_st_book.get("extensions"), dict)
+          and (_st_book.get("entries") or [{}])[0].get("keys") == ["钟楼"],
+          str(_st_data)[:200])
+    _st_required = {"name", "description", "personality", "scenario", "first_mes",
+                     "mes_example", "creator_notes", "system_prompt",
+                     "post_history_instructions", "alternate_greetings",
+                     "character_book", "tags", "creator", "character_version",
+                     "extensions"}
+    check("SillyTavern V2 必需字段齐全", _st_required <= set(_st_data))
+    _st_parsed = rp_cards.parse_card(
+        json.dumps(_story_payload, ensure_ascii=False).encode("utf-8"), "story.json")
+    check("导出的故事 JSON 能被角色卡解析器接回",
+          _st_parsed["name"] == "甲" and _st_parsed["format"] == "v2",
+          str((_st_parsed.get("name"), _st_parsed.get("format"))))
 
     _story_imp = client.post("/api/stories/import", json=_story_payload)
     _story_imp_body = _story_imp.get_json() or {}
@@ -715,6 +752,73 @@ def main():
     check("角色卡能从 PNG 的 chara 块解出",
           _png_card_data["name"] == "艾莉" and _png_card_data["format"] == "v2",
           str(_png_card_data.get("name")))
+    for _method in ("zTXt", "iTXt"):
+        _variant = rp_cards.parse_card(_png_card(_card_v2, method=_method), "night.png")
+        check("角色卡能从 PNG 的 %s 块解出" % _method,
+              _variant["name"] == "艾莉" and _variant["format"] == "v2",
+              str(_variant.get("name")))
+    _v3 = rp_cards.parse_card(json.dumps({
+        "spec": "chara_card_v3", "spec_version": "3.0",
+        "data": {"name": "新卡", "description": "V3 也收。"},
+    }, ensure_ascii=False).encode("utf-8"), "v3.json")
+    check("角色卡兼容 V3 JSON",
+          _v3["name"] == "新卡" and _v3["format"] == "v3",
+          str((_v3.get("name"), _v3.get("format"))))
+
+    _card_sem = rp_cards.parse_card(json.dumps({
+        "spec": "chara_card_v2",
+        "data": {
+            "name": "语义卡", "description": "测试世界书语义。",
+            "character_book": {"entries": [
+                {"keys": ["常驻"], "content": "常驻秘密。",
+                 "enabled": True, "constant": True},
+                {"keys": ["主"], "secondary_keys": ["副"], "selective": True,
+                 "content": "选择性触发。", "insertion_order": 300,
+                 "position": 4, "depth": 6, "enabled": True},
+                {"keys": ["甲"], "content": "高优先级。",
+                 "insertion_order": 200, "enabled": True},
+                {"keys": ["乙"], "content": "中优先级。",
+                 "insertion_order": 100, "enabled": True},
+            ]},
+        },
+    }, ensure_ascii=False).encode("utf-8"), "semantic.json")
+    _sem_draft = rp_cards.card_to_story(_card_sem)
+    check("角色卡常驻条目进世界，选择性触发合并次要键",
+          "常驻秘密。" in _sem_draft["world"]
+          and all("常驻秘密。" not in x["content"] for x in _sem_draft["lore"])
+          and _sem_draft["lore"][0]["keys"] == "主,副"
+          and _sem_draft["lore"][0]["depth"] == 6,
+          str(_sem_draft)[:200])
+    check("角色卡超范围的 insertion_order 保留相对顺序",
+          [x["order"] for x in _sem_draft["lore"]] == [99, 98, 97],
+          str([x["order"] for x in _sem_draft["lore"]]))
+
+    _meta_only = {"spec": "chara_card_v2", "data": {
+        "mes_example": "示例", "creator_notes": "备注",
+        "alternate_greetings": ["另一句"],
+    }}
+    try:
+        rp_cards.parse_card(json.dumps(_meta_only).encode("utf-8"), "meta.json")
+        _meta_rejected = False
+    except rp_cards.CardError as _exc:
+        _meta_rejected = "没有任何可用" in str(_exc)
+    check("只含不导入字段的角色卡被拒", _meta_rejected)
+
+    _old_max = rp_cards.MAX_CARD_TEXT
+    try:
+        rp_cards.MAX_CARD_TEXT = 1000
+        _two_big = (b"\x89PNG\r\n\x1a\n"
+                    + _png_text_chunk("chara", "x" * 700, "zTXt")
+                    + _png_text_chunk("chara", "y" * 700, "zTXt")
+                    + _png_chunk(b"IEND", b""))
+        try:
+            rp_cards.parse_card(_two_big, "big.png")
+            _big_rejected = False
+        except rp_cards.CardError as _exc:
+            _big_rejected = "累计上限" in str(_exc)
+    finally:
+        rp_cards.MAX_CARD_TEXT = _old_max
+    check("多个 zTXt 块累计超过解压上限时拒绝", _big_rejected)
 
     _imp = client.post(
         "/api/stories/import-card",
@@ -1080,6 +1184,42 @@ def main():
         keys = [(v or {}).get("api_key") for v in (packed.get("providers") or {}).values()]
         check("包里的 API Key 被抹掉", all(not k for k in keys), str(keys)[:60])
         check("其他设置还在包里", "writing" in packed)
+    _sig24 = rp_backup.archive_signature(made["name"])
+    check("备份带当前数据签名",
+          bool(_sig24) and _sig24 == rp_backup.data_signature(), _sig24[:12])
+    check("数据没变时最新备份判定为未变更",
+          rp_backup.unchanged_since_latest() is True)
+    _probe24 = os.path.join(rp_config.DATA_DIR, "backup-probe24.json")
+    with open(_probe24, "w", encoding="utf-8") as _f24:
+        json.dump({"probe": 1}, _f24)
+    try:
+        check("数据变了就不再判定为未变更",
+              rp_backup.unchanged_since_latest() is False)
+        _auto24 = rp_backup.auto_once(
+            {"enabled": True, "every_minutes": 1}, now=made["at"] + 120)
+        check("内容变了后定时备份会生成",
+              bool(_auto24 and _auto24.get("name")), str(_auto24)[:80])
+        if _auto24:
+            rp_backup.delete(_auto24["name"])
+        if os.path.isfile(_probe24):
+            os.remove(_probe24)
+        check("内容没变时定时备份跳过",
+              rp_backup.auto_once({"enabled": True, "every_minutes": 1},
+                                  now=made["at"] + 240) is None)
+    finally:
+        if os.path.isfile(_probe24):
+            os.remove(_probe24)
+    _memprobe24 = os.path.join(rp_config.DATA_DIR, "memory", "probe24.json")
+    os.makedirs(os.path.dirname(_memprobe24), exist_ok=True)
+    with open(_memprobe24, "w", encoding="utf-8") as _fm24:
+        json.dump({"probe": 1}, _fm24)
+    try:
+        check("可重建的记忆索引不进备份",
+              not any(rel.startswith("memory/")
+                      for _, rel in rp_backup._iter_files(rp_config.DATA_DIR)))
+    finally:
+        if os.path.isfile(_memprobe24):
+            os.remove(_memprobe24)
     check("路径穿越读不到东西", rp_backup.path_of("../settings.json") is None)
     check("备份列表含刚才那份",
           any(x["name"] == made["name"] for x in rp_backup.listing()))
@@ -1369,6 +1509,7 @@ def main():
         "base_url": "https://api.deepseek.com/v1", "api_key": "sk-keep-me", "models": "deepseek-chat"}
     with open(settings_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False)
+    rp_config.load_settings()
 
     item = rp_backup.create("manual")
     pack = rp_backup.path_of(item["name"])
@@ -1376,6 +1517,8 @@ def main():
         packed = json.loads(zf.read("data/settings.json").decode("utf-8"))
     check("包里不含 API Key",
           packed["providers"]["deepseek"]["api_key"] == "", repr(packed["providers"]["deepseek"]))
+    # 备份后把内存里的提供方地址改掉；还原后 API 必须重新读盘，否则界面还指着旧地址
+    rp_config.save_provider("deepseek", {"base_url": "https://changed.example/v1"})
 
     client.delete("/api/sessions/%s" % made_restore["id"])
     check("还原前会话已删掉", not rp_storage.load_session(made_restore["id"]))
@@ -1389,7 +1532,11 @@ def main():
     check("还原后 Key 被补回来",
           after["providers"]["deepseek"]["api_key"] == "sk-keep-me",
           after["providers"]["deepseek"].get("api_key", "")[:8])
-    check("还原后配置重新读进内存", res["keys"] >= 0)
+    _restored_provider = rp_config.provider_public("deepseek")
+    check("还原后配置重新读进内存",
+          res["keys"] >= 1 and _restored_provider.get("has_key") is True
+          and _restored_provider.get("base_url") == "https://api.deepseek.com/v1",
+          str(_restored_provider))
 
     # 路径穿越的包名进不来
     check("备份名挡住 ../", rp_backup.path_of("../settings.json") is None)
@@ -2478,6 +2625,26 @@ def main():
               dict(_phs2, characters=[{"name": "丁", "role": "守灯人。"}])))
     check("按位置找出被改掉的名字",
           rp_api._renames([{"name": "甲"}], [{"name": "顾辞"}]) == {"甲": "顾辞"})
+    check("删除中间角色不能被当成改名",
+          rp_api._renames([{"name": "甲"}, {"name": "乙"}, {"name": "丙"}],
+                         [{"name": "甲"}, {"name": "丙"}]) == {})
+    _multi = rp_storage.new_session("多角色上下文")
+    _multi["characters"] = [{"name": "甲", "role": "守夜人"},
+                            {"name": "乙", "role": "钟楼管理员"}]
+    _multi["messages"] = [
+        {"role": "user", "content": "开始"},
+        {"role": "assistant", "content": "甲的第一段", "speaker": "甲",
+         "lines": [{"speaker": "甲", "text": "甲的第一段"},
+                   {"speaker": "乙", "text": "乙的第二段"}]},
+    ]
+    _multi_msgs = "\n".join(m["content"] for m in rp_prompts.build_messages(_multi)
+                                  if m["role"] == "assistant")
+    check("一轮多角色台词全部进上下文",
+          "甲的第一段" in _multi_msgs and "乙的第二段" in _multi_msgs,
+          _multi_msgs[:200])
+    _multi_md = rp_api.session_to_markdown(_multi)
+    check("一轮多角色台词全部进 Markdown 导出",
+          "甲的第一段" in _multi_md and "乙的第二段" in _multi_md)
     # 74. 生成设定时主角给占位符
     _fp = rp_prompts.build_field_prompt("world", user_name="甲", ai_name="丙",
                                           ai_role="丙是守夜的人。", world="旧城。")
@@ -4256,9 +4423,12 @@ def main():
     # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
     _api119 = (pathlib.Path(__file__).parent / 'rp' / 'api.py').read_text(encoding='utf-8')
     _i_refresh119 = _api119.index('refresh_states(s2,')
-    _i_cast119 = _api119.index('名单里出现不认识的名字')
+    _i_cast119 = _api119.index('_adopt_listed_characters(s2)')
     check('补卡排在状态更新之后', _i_cast119 > _i_refresh119,
           'refresh@%d cast@%d' % (_i_refresh119, _i_cast119))
+    check('后台刷新也补名单里的新角色',
+          _api119.count('_adopt_listed_characters(') >= 3,
+          str(_api119.count('_adopt_listed_characters(')))
 
     # 118. vox 空转退出后，管道里残留着上一轮的回复行：ok 是 true，
     # out 却是上一轮那个已经删掉的临时文件，于是报「读不到合成出来的音频」。
@@ -4446,6 +4616,90 @@ def main():
     rp_memory._embed = _orig_embed
     rp_memory.reset_failure()
     rp_config.save_memory(_mem_before, persist=True)
+
+    # 130. 长期记忆的缓存、后台建索引与索引版本
+    _mc_before = rp_config.memory_conf()
+    rp_config.save_memory({"enabled": True, "model": "test-embed", "top_k": 3},
+                           persist=False)
+    _mc_sess = rp_storage.new_session("记忆缓存")
+    _mc_sess["messages"] = [
+        {"role": "user", "content": "去码头看看船"},
+        {"role": "assistant", "narrator": "", "content": "",
+         "lines": [{"speaker": "甲", "text": "码头风很大。"}]},
+        {"role": "assistant", "narrator": "", "content": "",
+         "lines": [{"speaker": "甲", "text": "码头风很大。"}]},
+        {"role": "user", "content": "码头那边还有船吗？"},
+    ]
+    _mc_sess["compressed_upto"] = 3
+    rp_storage.save_session(_mc_sess)
+    _mc_log = []
+    def _mc_embed(texts):
+        _mc_log.append(list(texts))
+        return _fake_embed(texts)
+    rp_memory._embed = _mc_embed
+    rp_memory.reset_failure()
+    _mc_old, _mc_upto = rp_memory._old_messages(_mc_sess)
+    rp_memory._build_index(_mc_sess, _mc_old, _mc_upto, "test-embed")
+    _mc_flat = [text for batch in _mc_log for text in batch]
+    _mc_index = rp_memory._read_index(_mc_sess["id"]) or {}
+    check("重复旧文本只嵌入一次，切片仍保留",
+          len(_mc_flat) == 2 and len(_mc_index.get("chunks") or []) == 3,
+          "%d / %d" % (len(_mc_flat), len(_mc_index.get("chunks") or [])))
+    _mc_changed = dict(_mc_index)
+    _mc_changed["version"] = 1
+    check("旧版本索引立即失效",
+          not rp_memory._valid(_mc_changed, _mc_old, _mc_upto, "test-embed"))
+    check("切片超上限时保留最近旧对话",
+          len(rp_memory._make_chunks([{"role": "user", "content": "x"}
+                                      for _ in range(rp_memory.MAX_CHUNKS + 5)]))
+          == rp_memory.MAX_CHUNKS)
+    _mc_log.clear()
+    _mc_first = rp_memory.recall_block(_mc_sess)
+    _mc_calls1 = sum(len(batch) for batch in _mc_log)
+    _mc_log.clear()
+    _mc_second = rp_memory.recall_block(_mc_sess)
+    _mc_calls2 = sum(len(batch) for batch in _mc_log)
+    check("同一查询第二次不再嵌入",
+          _mc_calls1 == 1 and _mc_calls2 == 0 and _mc_first == _mc_second
+          and "旧事检索" in _mc_first,
+          "%d -> %d" % (_mc_calls1, _mc_calls2))
+
+    _mc_warm = rp_storage.new_session("记忆后台")
+    _mc_warm["messages"] = [
+        {"role": "user", "content": "去码头看看船"},
+        {"role": "assistant", "narrator": "", "content": "",
+         "lines": [{"speaker": "甲", "text": "码头风很大。"}]},
+    ]
+    _mc_warm["compressed_upto"] = 2
+    rp_storage.save_session(_mc_warm)
+    rp_memory._embed = _mc_embed
+    rp_memory.reset_failure()
+    _mc_log.clear()
+    rp_memory.warm_async(_mc_warm["id"])
+    _mc_warm_path = rp_memory.index_path(_mc_warm["id"])
+    for _mc_wait in range(250):
+        with rp_memory._warm_guard:
+            _mc_running = _mc_warm["id"] in rp_memory._warm_inflight
+        if not _mc_running:
+            break
+        time.sleep(0.02)
+    check("warm_async 能在后台生成索引",
+          bool(_mc_warm_path) and os.path.isfile(_mc_warm_path)
+          and bool(rp_memory._read_index(_mc_warm["id"])))
+    rp_memory._embed = _orig_embed
+    rp_memory.reset_failure()
+    rp_config.save_memory(_mc_before, persist=True)
+    _fav = client.get("/static/favicon.svg")
+    check("站点图标文件存在",
+          _fav.status_code == 200 and b"<svg" in _fav.data,
+          str(_fav.status_code))
+    check("页面声明了站点图标",
+          'rel="icon"' in _html and "/static/favicon.svg" in _html)
+    _fav_ico = client.get("/favicon.ico", follow_redirects=False)
+    check("浏览器默认 favicon 路径不再 404",
+          _fav_ico.status_code in (301, 302)
+          and _fav_ico.headers.get("Location") == "/static/favicon.svg",
+          "%s %s" % (_fav_ico.status_code, _fav_ico.headers.get("Location")))
 
     shutil.rmtree(TMP_DIR, ignore_errors=True)
     if FAILED:

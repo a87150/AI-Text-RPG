@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """角色表：新增、轮换、设定演进，以及模型输出的拆分。"""
 import re
-from difflib import SequenceMatcher
 
 from . import metrics
-from .config import mode_for, writing
+from .config import writing
 from .llm import (extract_json, extract_json_all, loose_status_json, model_text,
                   strip_status_leaks, strip_thinking)
 
@@ -170,21 +169,24 @@ def ensure_characters(sess):
             # 交上来，存进去就占掉一个位置，而且用户删了下次还会回来
             if not name or is_bad_name(name):
                 continue
+            # 外部导入可能塞进数组/数字：角色表只有字符串字段，不逐字段收敛
+            # 的话 (item.get("role") or "").strip() 会在打开会话时直接 500
+            history = item.get("history")
             cleaned.append({
                 "name": name,
                 # 不截。role_chars 是「注入多少给模型」的档位策略，
                 # 不是存储上限——在这里截等于把用户写的设定真删掉，
                 # 而且截完还写回文件，救不回来
-                "role": (item.get("role") or "").strip(),
+                "role": str(item.get("role") or "").strip(),
                 # 不截 200 字：用户会把整组键值对（十好几行）粘进来，
                 # 截断等于把他写的状态真删掉一半，而且截完还写回文件
-                "state": (item.get("state") or "").strip()[:2000],
+                "state": str(item.get("state") or "").strip()[:2000],
                 # 这个角色朗读时用哪个音色。空 = 走设置里的音色表 / 默认音色
-                "voice": (item.get("voice") or "").strip()[:40],
-                "style": (item.get("style") or "").strip()[:60],
+                "voice": str(item.get("voice") or "").strip()[:40],
+                "style": str(item.get("style") or "").strip()[:60],
                 "talkativeness": talkativeness_of(item.get("talkativeness")),
-                "history": [h for h in (item.get("history") or [])
-                            if isinstance(h, str)][-CHARACTER_HISTORY_KEEP:],
+                "history": ([h for h in history if isinstance(h, str)]
+                            if isinstance(history, list) else [])[-CHARACTER_HISTORY_KEEP:],
             })
     # 剥完括号补注可能撞名（「叶岩」和「叶岩（在篮球场）」本来是同一个），
     # 不合并就是两张同名卡并列，删一张另一张还在

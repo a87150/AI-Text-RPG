@@ -1111,7 +1111,7 @@ function exportCurrent() {
     a.href = '/api/stories/' + state.selectedStory + '/export.json';
     a.download = name + '.json';
     a.click();
-    toast('已导出 ' + name + '.json', 'ok');
+    toast('已导出 ' + name + '.json（兼容 SillyTavern 角色卡）', 'ok');
     return;
   }
   if (!state.session) { toast('先选一局对话', 'error'); return; }

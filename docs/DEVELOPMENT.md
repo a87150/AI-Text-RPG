@@ -17,7 +17,7 @@ node --check static/js/ui.js
 
 ## check.py
 
-`python check.py` 是唯一的测试入口，不发网络请求，五秒左右跑完（连跑二十次的中位数 5 秒，偶尔 8 秒是文件系统抖），全绿才提交。它自己搭一个临时数据目录跑整套流程：
+`python check.py` 是唯一的测试入口，五秒左右跑完（连跑二十次的中位数 5 秒，偶尔 8 秒是文件系统抖），全绿才提交。它只探测本机 Ollama（3 次模型列表请求，单次超时 8 秒），除此之外不发网络请求。它自己搭一个临时数据目录跑整套流程：
 
 ```python
 TMP_DIR = tempfile.mkdtemp(prefix="lt-check-")
@@ -28,22 +28,21 @@ os.environ["LT_LOG_DIR"] = os.path.join(TMP_DIR, "logs")   # 否则假事件写�
 
 断言尽量验行为，别只 grep 源码文本——`check("白名单已配", "TRUSTED_HOSTS" in 源码)` 这种
 在配置写错时照样是绿的。能发请求就发请求，能打桩跑一遍就跑一遍。
-```
 
-两个环境变量都指到临时目录，**不会碰用户真实的 `data/` 和 `backups/`**。这一点是踩过坑才加的：以前每跑一次检查就往真实 `backups/` 里塞一对包，攒了 27 份。
+三个环境变量都指到临时目录，**不会碰用户真实的 `data/`、`backups/` 和 `logs/`**。这一点是踩过坑才加的：以前每跑一次检查就往真实 `backups/` 里塞一对包，攒了 27 份。
 
 测验按编号分组，用 `check("说明", 条件, 附加信息)` 断言。分组大致是：
 
 | 组 | 覆盖 |
 | --- | --- |
-| 1 ~ 20 | 会话 CRUD、模式切换、角色解析、状态行三种写法 |
-| 21 ~ 30 | 压缩、快照、备份、导出 |
-| 31 ~ 50 | API 边界、错误路径、SSE 事件序列 |
-| 51 ~ 60 | 前端约定（DOM 挂点、模块导出） |
-| 62 ~ 64 | 圆桌式解析、角色卡单一状况、备份份数 |
-| 65 ~ 67 | 角色弹层、四层对账、搜索与草稿与冲突检查 |
-| 68 ~ 92 | 对话拆分、世界书、名字去重、回写禁止 |
-| 93 ~ 101 | 封面生命周期、十轮回归、文档与路由对账、前端绑定 |
+| 0 | 模式与可配参数 |
+| 1 ~ 20 | 会话 CRUD、模型配置、思考强度、故事独立、人设锚定、上下文检查、账本、快照、备份 |
+| 21 ~ 40 | 状态行三写法、档位注入策略、在场分组、规则文案、分叉、备份还原、创意程度、设置分节、提供方、回合平衡 |
+| 41 ~ 60 | 流式停止与 Markdown 导出、压缩与失败退避、重写退轮次、角色上限与物品、字数设置、设置面板、角色满换人 |
+| 62 ~ 73 | 圆桌式、角色卡、四层对账、搜索/草稿/冲突、数据层、导入、续写、故事模板、{主角} |
+| 74 ~ 92 | 认人、名单、状态标记、词条、用户点名加人、状态补全、续写、思考强度、段落合并、语言、用量与费用、重发回滚、产品名、启动脚本 |
+| 93 ~ 106 | 安全基线、前端模块、busy、封面、健康检查回归、版本号、备份往返、快照回滚、工作流、孤儿快照清理、备份撞名与序号 |
+| 107 ~ 130 | 中途停止、半截形状、写作风格、状态格与键、字号、事实账本快照、状态更新协议与后台、角色归属与称呼、设置面板分节、单价表、话痨值、长期记忆（含缓存与后台建索引） |
 
 ## 加功能的约定
 
@@ -51,12 +50,14 @@ os.environ["LT_LOG_DIR"] = os.path.join(TMP_DIR, "logs")   # 否则假事件写�
 地名写某城、某酒馆。代码注释、check.py 的测试文案、提示词示例同样适用。
 
 
-**配置参数走四层**。新增一个可配项时，四样东西必须同时到位，否则 `check.py` 第 66 组会报：
+**配置参数走四层**。新增一个可配项时，四样东西必须同时到位：
 
 1. `config.py` 里的默认值与范围（`WRITING_DEFAULTS` / `WRITING_BOUNDS` 或备份那张表）。
 2. `templates/index.html` 里对应 `<input>` 的 `min` / `max` 与常量一致。
-3. `check.py` 的 `UI_IDS` 映射表里登记这个键到 input id。
+3. `check.py` 第 66 组的 `_UI_IDS` 映射表里登记这个键到 input id。目前只登记了 10 个键（`narrator_min` / `narrator_max` / `line_min` / `line_max` / `context_limit` / `keep_recent` / `max_characters` / `summary_chars` / `every_minutes` / `keep`）；`auto_roles` 与 6 个 `gen_*` 还没进表，改这些要手动核界面的 `min` / `max`。
 4. 代码里真的用它——只在定义处出现一次会被判成死配置。
+
+第 66 组只对 `_UI_IDS` 里登记的键做「常量 / 界面 min-max / 代码引用」对账，没登记的键不会报。
 
 **写设置只能走 `persist_settings()`**。它会判断 `_loaded`：没加载过配置的进程只写它改过的那项，其余沿用磁盘原值。任何自己 `os.replace` 写 `settings.json` 的新代码都会绕过这层保护，把用户的 Key 抹掉。
 
@@ -86,8 +87,11 @@ os.environ["LT_LOG_DIR"] = os.path.join(TMP_DIR, "logs")   # 否则假事件写�
     grep ledger.redundant logs/*.log       # 能从物品格推出来的事实有几条
     grep chat.first_token logs/*.log       # 首字耗时，看 prefill 走到哪了
 
-全部事件：chat.request / chat.first_token / chat.done / stream.cancel /
-session.stale / status.parse_fail / ledger.merge / ledger.redundant / snapshot.create。
+全部事件：chat.request / chat.first_token / chat.done / chat.usage /
+context.reclaim / stream.stop / stream.lost / session.save_fail / session.stale /
+status.parse_fail / ledger.merge / ledger.redundant / snapshot.create。
+
+`stream.stop` 是用户喊停（`partial` 已存半截 / `before_commit` 提交前）；`stream.lost` 是写盘时会话已不在（`session_gone` / `swipe_gone`）；`chat.usage` 记这一轮的真实用量与估算费用。
 
 写日志失败一律吞掉，不会因为磁盘满或权限把对话弄挂。日志不进版本库。
 

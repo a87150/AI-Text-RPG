@@ -5,6 +5,7 @@ settings.json 里的 API Key 一律抹掉再写进包，备份文件因此可以
 云盘或仓库以外的地方。
 """
 import json
+import hashlib
 import os
 import re
 import threading
@@ -18,6 +19,7 @@ from .config import BASE_DIR, DATA_DIR, app
 BACKUP_DIR = os.environ.get("LT_BACKUP_DIR") or os.path.join(BASE_DIR, "backups")
 KEEP_MAX = 30          # ponytail: 只按份数裁剪，磁盘不够时再加大小上限
 _EXTRA = (".json",)
+SIG_PREFIX = "lt-backup-sig:v1:"
 _log_lock = threading.Lock()
 
 def ensure_dir():
@@ -42,7 +44,27 @@ def _iter_files(root):
             if not fn.endswith(_EXTRA):
                 continue
             full = os.path.join(here, fn)
-            yield full, os.path.relpath(full, root).replace("\\", "/")
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            # 长期记忆索引是能从会话正文重建的派生数据，体积还可能是原文的十倍；
+            # 不进备份，还原后第一次用到会按当前会话重建。
+            if rel == "memory" or rel.startswith("memory/"):
+                continue
+            yield full, rel
+
+def data_signature():
+    """当前会进备份的文件的轻量签名：路径、大小、纳秒 mtime。"""
+    parts = []
+    for full, rel in _iter_files(DATA_DIR):
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        parts.append("%s|%d|%d" % (rel, st.st_size, st.st_mtime_ns))
+    h = hashlib.sha256()
+    for row in sorted(parts):
+        h.update(row.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
 
 def create(reason="manual", prune_after=True):
     """打一个包；返回 {name, size, at, files, skipped}。
@@ -52,6 +74,7 @@ def create(reason="manual", prune_after=True):
     ZipFile 就找不到文件。还原全程不裁，做完再裁。
     """
     ensure_dir()
+    signature = data_signature()
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
     tag = "".join(ch for ch in str(reason) if ch.isalnum() or ch in "-_") or "manual"
     name = "lt-data-%s-%s.zip" % (stamp, tag)
@@ -86,6 +109,7 @@ def create(reason="manual", prune_after=True):
                     files += 1
                 except OSError:
                     skipped += 1
+            zf.comment = (SIG_PREFIX + signature).encode("ascii")
     except (OSError, zipfile.BadZipFile) as exc:
         app.logger.warning("备份失败：%s", exc)
         if os.path.isfile(target):
@@ -98,7 +122,7 @@ def create(reason="manual", prune_after=True):
         prune()
     stat = os.stat(target)
     return {"name": name, "size": stat.st_size, "at": int(stat.st_mtime),
-            "files": files, "skipped": skipped}
+            "files": files, "skipped": skipped, "signature": signature}
 
 def _seq(fn):
     """包名末尾的序号，没带序号算第一份。
@@ -134,6 +158,25 @@ def path_of(name):
         return None
     full = os.path.join(ensure_dir(), name)
     return full if os.path.isfile(full) else None
+
+def archive_signature(name):
+    """读一份备份里存的签名；老包没有签名就返回空串。"""
+    full = path_of(name)
+    if not full:
+        return ""
+    try:
+        with zipfile.ZipFile(full) as zf:
+            comment = zf.comment.decode("ascii", "ignore")
+    except (OSError, zipfile.BadZipFile):
+        return ""
+    return comment[len(SIG_PREFIX):] if comment.startswith(SIG_PREFIX) else ""
+
+def unchanged_since_latest():
+    """最新一份备份和当前数据签名相同，自动备份就没必要再打一份。"""
+    items = listing()
+    if not items:
+        return False
+    return data_signature() == archive_signature(items[0]["name"])
 
 def delete(name):
     full = path_of(name)
@@ -267,14 +310,20 @@ def auto_loop(stop_event, conf_reader):
     while not stop_event.wait(60):
         try:
             conf = conf_reader() or {}
-            latest = (listing() or [{}])[0].get("at") or 0
-            if not due(conf, latest):
+            result = auto_once(conf)
+            if not result:
                 continue
-            result = create("auto")
             with _log_lock:
                 app.logger.info("自动备份：%s（%d 个文件）", result["name"], result["files"])
         except Exception as exc:      # 定时任务绝不能把线程弄死
             app.logger.warning("自动备份出错：%s", exc)
+
+def auto_once(conf, now=None):
+    """到点且数据确实变了才打自动包；返回新包信息，否则 None。"""
+    latest = (listing() or [{}])[0].get("at") or 0
+    if not due(conf, latest, now) or unchanged_since_latest():
+        return None
+    return create("auto")
 
 def start_auto(conf_reader):
     stop = threading.Event()

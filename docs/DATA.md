@@ -2,14 +2,17 @@
 
 ## 目录
 
+全部在 `data/` 下，纯 JSON，可以直接看、直接备份、直接拷走：
+
     data/
     ├── <会话 id>.json          一局对话
     ├── stories/<故事 id>.json   故事模板
     ├── snapshots/<会话 id>/     存档点，每个会话留 10 份
-    ├── memory/<会话 id>.json    长期记忆索引缓存，删掉会重建
+    ├── memory/<会话 id>.json    长期记忆索引缓存，删掉会重建（不进备份）
     ├── covers/                 封面原图
     │   └── thumbs/             160px 缩略图，列表用
-    └── settings.json          模型、Key、参数、档位、身份库
+    ├── totals.json            用量累计（跨重启保留）
+    └── settings.json          模型、Key、参数、档位、身份库（含明文 API Key，别外传）
 
 会话 id 是 12 位十六进制串，由后端生成。
 
@@ -120,7 +123,8 @@ POST /api/sessions/<sid>/branch {"index": n}
 
 导出的故事文件在外层带 `"kind": "daimian-story"` 和 `"version": 1`，里面是故事字段的字符串、
 `characters` 和 `lore`；id、封面、时间戳不带。导入只认这个 kind，新建 id，字段按白名单读取，
-世界书按保存时的规则清洗（order / depth 保留）。封面需要另行设置。
+世界书按保存时的规则清洗（order / depth 保留）。封面需要另行设置。文件同时带 SillyTavern
+V2 的 `spec` / `data` 字段，可直接作为角色卡导入 SillyTavern；多角色时以第一个角色为主卡。
 
 封面三个字段：
 
@@ -148,9 +152,11 @@ cover 只存文件名，路径由 DATA_DIR 推，换机器能跑。cover_history
       "writing_version": 1,
       "mode": "rp",
       "reasoning": "medium",
+      "creativity": "standard",
       "tier": "basic",
-      "backup": {"enabled": false, "every_hours": 24},
+      "backup": {"enabled": false, "every_minutes": 1440, "keep": 30},
       "prices": {"deepseek-flash": [1.00, 4.00, 0.02, "CNY"]},
+      "prices_deleted": [],
       "image": {"url": "", "timeout": 180},
       "memory": {"enabled": false, "model": "nomic-embed-text", "top_k": 3},
       "speech": {"mode": "stream", "model": "models/qwen3-custom.tmod",
@@ -164,6 +170,7 @@ cover 只存文件名，路径由 DATA_DIR 推，换机器能跑。cover_history
     }
 
 image 是生图的 ComfyUI 配置，url 留空会回退到 LT_COMFY 环境变量。
+backup 的旧字段 every_hours 读到会自动乘 60 迁移成 every_minutes；prices_deleted 记默认单价表里被删掉的模型名。
 memory 是长期记忆开关、本地 Ollama 嵌入模型和每次带回的条数；它的索引缓存放在 `data/memory/`，见 CONFIG.md。
 speech 是朗读配置，交给常驻的 vox 合成进程（rp/vox_worker.py），见 CONFIG.md。
 
@@ -183,13 +190,15 @@ prices 是用户在设置里改过的模型单价，只存覆盖项，没动过�
 totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会把 $ 和 ¥ 加成一个数。
 面板把整本账并排写出来，多种币种时显示成 `¥3.2 + $0.5`，不做换算。
 
-写文件时先写临时文件再 os.replace，断电不会留下半个 JSON。备份打包时 api_key 会被清空。
+写文件时先写临时文件再 os.replace，断电不会留下半个 JSON。备份打包时 api_key 会被清空；
+长期记忆索引不进备份。自动备份在数据签名与最新一份相同时跳过，不会产生同内容的重复包。
 
 ## HTTP 接口
 
 会话与故事：
 
     GET    /                              首页
+    GET    /favicon.ico                  浏览器默认图标请求，重定向到 SVG 图标
     GET    /api/sessions                  会话列表（只带元信息）
     POST   /api/sessions                  新建会话，可带 story_id / auto_opening
     GET    /api/sessions/<sid>            读完整会话
@@ -202,7 +211,7 @@ totals.json 的累计费用按币种分开记（`cost_by_cur`），混着加会�
     POST   /api/stories                   新建故事
     POST   /api/stories/import            导入导出的故事 JSON（新建一份）
     POST   /api/stories/import-card       导入 SillyTavern 角色卡（multipart，必须带 X-Card-Upload 头）
-    GET    /api/stories/<id>/export.json  导出故事：设定 / 角色 / 世界书
+    GET    /api/stories/<id>/export.json  导出故事：设定 / 角色 / 世界书（同时是 SillyTavern V2 卡）
     GET    /api/stories/<id>              读故事
     PUT    /api/stories/<id>              改故事
     DELETE /api/stories/<id>              删故事

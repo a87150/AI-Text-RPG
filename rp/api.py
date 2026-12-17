@@ -3,6 +3,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import threading
 import time
@@ -10,7 +11,7 @@ import uuid
 import zipfile
 
 import requests
-from flask import (Response, abort, jsonify, render_template, request,
+from flask import (Response, abort, jsonify, redirect, render_template, request,
                    send_file, send_from_directory)
 from urllib.parse import quote as url_quote, urlsplit
 
@@ -19,15 +20,15 @@ from .characters import (
     merge_facts, merge_status, next_speaker, parse_turn, role_labels,
     looks_like_name, parse_cast, parse_lore_batch, split_cast_line,
     upsert_character, add_lore, parse_add_cast, refresh_states,
-    _trim_book,
+    talkativeness_of, CHARACTER_HISTORY_KEEP, _trim_book,
 )
 from . import backup
 from . import metrics
 from .llm import reasoning_supported
 from . import speech
 from .config import (
-    DEFAULT_MODEL, DEFAULT_PROVIDER, MAX_CHAT_ATTEMPTS, MAX_ENHANCE_ATTEMPTS,
-    MAX_OPENING_ATTEMPTS, MIN_CHAT_CHARS, MODES, PROVIDERS,
+    DEFAULT_PROVIDER, MAX_CHAT_ATTEMPTS, MAX_ENHANCE_ATTEMPTS,
+    MAX_OPENING_ATTEMPTS, MIN_CHAT_CHARS, MODES,
     PRICES, RATINGS, REASONING_LEVELS, STYLE_PRESETS, TIERS, TIER_LABELS, app,
     backup_conf, current_target,
     clear_persist_error, persist_error,
@@ -41,15 +42,15 @@ from .config import (
     provider_usable, reasoning_effort, save_backup_conf, save_mode,
     save_provider, save_reasoning, save_tier, save_writing, set_current_model,
     CREATIVITY_LABELS, CREATIVITY_LEVELS, CREATIVITY_TEMP,
-    MODE_DEFAULT, creativity, creativity_temp, delete_provider, provider_ids,
+    creativity, creativity_temp, delete_provider, provider_ids,
     reset_settings, save_creativity,
     tier, tier_context, tier_keep, tier_limits, writing, VERSION,
 )
 from .context import (
-    COMPRESS_AT, background_compress, build_summary_prompt, compress_session,
+    COMPRESS_AT, background_compress, compress_session,
     context_info, context_tokens, total_tokens,
 )
-from .llm import completion_events, extract_json, sse, strip_thinking
+from .llm import completion_events, sse, strip_thinking
 
 # 这些词出现在正文里，说明模型把分析过程当结果交上来了。一个不算——
 # 设定里本来就可能写「他需要」；两个以上基本就是在自言自语。
@@ -66,8 +67,9 @@ _THINK_SOFT = ("我需要", "等等，", "让我再想", "从上下文来看", "
                "内容：", "可以。", "不行，", "要求说", "注意格式")
 
 from .prompts import (
-    FIELD_TASKS, build_context_debug, build_field_prompt, build_messages,
-    build_system_prompt, clean_generated, ensure_original_kept, input_density,
+    FIELD_TASKS, WORLD_MAX_CHARS, build_context_debug, build_field_prompt,
+    build_messages, build_system_prompt, clean_generated, clip,
+    ensure_original_kept, input_density, message_segments,
 )
 from . import covers as cover_store
 from . import memory as memory_store
@@ -175,6 +177,54 @@ def _clean_lore(entries, keep_turn=True):
             break
     return out
 
+# 外部导入的设定文本上限。正常一整套设定远小于这些数；再长就是角色卡里
+# 上百万字的 system_prompt 折进 world 那种，会把上下文窗口整个吞掉。
+ROLE_IMPORT_MAX = 8000
+OPENING_IMPORT_MAX = 8000
+
+def _cap_text(text, limit, label=""):
+    """导入时按上限截断，末尾留标记：静默丢掉整段设定比报错更难发现。"""
+    return clip(str(text or ""), limit, "…（%s超出上限，已截断）" % (label or "内容"))
+
+def _cap_import_texts(draft):
+    """导入草稿里的长文本按上限截断，免得一份设定把提示词撑爆。"""
+    if isinstance(draft, dict):
+        if isinstance(draft.get("world"), str):
+            draft["world"] = _cap_text(draft["world"], WORLD_MAX_CHARS, "世界背景")
+        if isinstance(draft.get("opening"), str):
+            draft["opening"] = _cap_text(draft["opening"], OPENING_IMPORT_MAX, "开场白")
+    return draft
+
+def _clean_characters(items, cap=0, role_limit=0):
+    """角色表统一成字符串字段：外部导入的数组/数字不能让打开会话永久 500。
+
+    导入入口额外传 role_limit 限长；用户自己在面板 / 会话里写的人设不截，
+    注入时仍由档位 role_chars 管。空名字先剔掉，归一化时本来也会丢。
+    """
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:24]
+        if not name:
+            continue
+        role = str(item.get("role") or "").strip()
+        history = item.get("history")
+        out.append({
+            "name": name,
+            "role": (clip(role, role_limit, "…（角色设定超出上限，已截断）")
+                     if role_limit else role),
+            "state": str(item.get("state") or "").strip()[:2000],
+            "voice": str(item.get("voice") or "").strip()[:40],
+            "style": str(item.get("style") or "").strip()[:60],
+            "talkativeness": talkativeness_of(item.get("talkativeness")),
+            "history": ([h for h in history if isinstance(h, str)]
+                        if isinstance(history, list) else [])[-CHARACTER_HISTORY_KEEP:],
+        })
+    return out[:cap] if cap else out
+
 # ============================== 入口守卫 ==============================
 # 本机应用没有登录，一个跨站 <form method=post> 就能替用户改写设置、
 # 反复建备份把历史包挤出保留份数。写请求只接受本机来源。
@@ -254,6 +304,11 @@ def _security_headers(resp):
 @app.get("/")
 def index():
     return render_template("index.html")
+
+@app.get("/favicon.ico")
+def favicon():
+    # 模板已声明 SVG 图标；这里接住浏览器/旧缓存对默认路径的请求，别让它 404。
+    return redirect("/static/favicon.svg")
 
 @app.get("/api/config")
 def api_config():
@@ -337,6 +392,7 @@ def _reclaim_context():
             cur["compressed_upto"] = 0
             cur["summary"] = ""
             save_session(cur)
+            memory_store.forget(sid)
         metrics.note("context.reclaim", sid=sid, limit=limit)
         freed += 1
     return freed
@@ -539,18 +595,31 @@ def seed_opening(sess):
         msg = {"role": "assistant", "content": "", "narrator": turn["narrator"]}
     sess["messages"] = [msg]
 
-def _rename_all(sess, mapping):
-    """改了角色名，状态块里记着旧名的地方一起换掉。
+def _rename_all(sess, mapping, removed=()):
+    """改了角色名 / 删了角色，状态块里记着旧名的地方一起换掉或清掉。
 
-    只改名字不动别的：不换的话模型看到“在场：甲”而角色表写着“顾辞”，当成两个人。
+    只改名字不动别的：不换的话模型看到“在场：甲”而角色表写着“顾辞”，
+    当成两个人。删掉的人必须从名单里去掉；改名后两边撞名时以在场为准。
     """
-    if not mapping:
+    gone = {str(n or "").strip() for n in (removed or ())} - set(mapping)
+    if not mapping and not gone:
         return
     st = sess.get("status") or {}
     for key in ("present", "away"):
         names = st.get(key)
-        if isinstance(names, list):
-            st[key] = [mapping.get(str(n).strip(), n) for n in names]
+        if not isinstance(names, list):
+            continue
+        out = []
+        for n in names:
+            raw = str(n or "").strip()
+            nm = str(mapping.get(raw, raw) or "").strip()
+            if nm and nm not in gone and nm not in out:
+                out.append(nm)
+        st[key] = out
+    # 改名可能让两栏撞到同一个名字：同一个人不能同时在两栏里
+    if isinstance(st.get("present"), list) and isinstance(st.get("away"), list):
+        on = {str(n).strip() for n in st["present"]}
+        st["away"] = [n for n in st["away"] if str(n).strip() not in on]
     for key in ("location", "time", "relations", "goal"):
         v = st.get(key)
         if isinstance(v, str) and v:
@@ -559,9 +628,13 @@ def _rename_all(sess, mapping):
             st[key] = v
     items = st.get("items")
     if isinstance(items, dict):
+        if gone:
+            items = {k: v for k, v in items.items()
+                     if str(k).strip() not in gone}
         for old, new in mapping.items():
             if old in items and new not in items:
                 items[new] = items.pop(old)
+        st["items"] = items
     sess["status"] = st
     # 标题里写了旧名也跟着换，但只换自动生成的那种
     title = sess.get("title") or ""
@@ -571,11 +644,19 @@ def _rename_all(sess, mapping):
         sess["title"] = title
 
 def _renames(old_chars, new_chars):
-    """按位置对比新旧角色表，找出被改掉的名字。"""
+    """按位置对比新旧角色表，找出被改掉的名字。
+
+    只有两边角色数相同才按位置认改名；长度变了说明是增删——把删掉的人
+    的名字替换成下一个人，会把他人的状态、关系和标题写成别人的。
+    """
+    old = [c for c in (old_chars or []) if isinstance(c, dict)]
+    new = [c for c in (new_chars or []) if isinstance(c, dict)]
+    if len(old) != len(new):
+        return {}
     m = {}
-    for a, b in zip(old_chars or [], new_chars or []):
-        an = (a.get("name") or "").strip() if isinstance(a, dict) else ""
-        bn = (b.get("name") or "").strip() if isinstance(b, dict) else ""
+    for a, b in zip(old, new, strict=True):
+        an = str(a.get("name") or "").strip()
+        bn = str(b.get("name") or "").strip()
         if an and bn and an != bn:
             m[an] = bn
     return m
@@ -612,15 +693,8 @@ def api_create_session():
     if isinstance(data.get("lore"), list):
         sess["lore"] = _clean_lore(data["lore"])
     if isinstance(data.get("characters"), list):
-        sess["characters"] = [
-            {"name": str(c.get("name") or ""), "role": str(c.get("role") or ""),
-             "state": str(c.get("state") or ""),
-             "voice": str(c.get("voice") or ""),
-             "style": str(c.get("style") or ""),
-             "talkativeness": c.get("talkativeness", 50),
-             "history": c.get("history") or []}
-            for c in data["characters"] if isinstance(c, dict)
-        ][:writing()["max_characters"]]
+        sess["characters"] = _clean_characters(
+            data["characters"], cap=writing()["max_characters"])
     # 角色表可以是空的（用户没配就是没配），不能当它一定有人
     chars = ensure_characters(sess)
     sess["ai_name"] = chars[0]["name"] if chars else ""
@@ -687,8 +761,9 @@ def api_import_story():
         return jsonify({"error": "故事文件里的世界书格式不对"}), 400
     draft = {key: data[key] for key in STORY_FIELDS
              if isinstance(data.get(key), str)}
-    draft["characters"] = [c for c in (data.get("characters") or [])
-                           if isinstance(c, dict)]
+    _cap_import_texts(draft)
+    draft["characters"] = _clean_characters(data.get("characters"),
+                                            role_limit=ROLE_IMPORT_MAX)
     draft["lore"] = _clean_lore(data.get("lore"), keep_turn=False)
     story = new_story("导入的故事")
     update_from(story, draft)
@@ -710,6 +785,9 @@ def api_import_card():
     except cards.CardError as exc:
         return jsonify({"error": str(exc)}), 400
     draft["lore"] = _clean_lore(draft.get("lore"), keep_turn=False)
+    _cap_import_texts(draft)
+    draft["characters"] = _clean_characters(draft.get("characters"),
+                                            role_limit=ROLE_IMPORT_MAX)
     story = new_story(draft.get("title") or DEFAULT_TITLE)
     update_from(story, draft)
     save_story(story)
@@ -725,6 +803,9 @@ def api_export_story(story_sid):
         payload[key] = story.get(key) or ""
     payload["characters"] = story.get("characters") or []
     payload["lore"] = story.get("lore") or []
+    # 同一份文件也是 SillyTavern V2 角色卡：本应用按 kind 读完整故事，
+    # SillyTavern 按 spec/data 读第一个角色。
+    payload.update(cards.story_to_card(story))
     name = _safe_download_name(story.get("title"), "story") + ".json"
     return _json_attachment(payload, name)
 
@@ -743,6 +824,8 @@ def api_update_story(story_sid):
     data = request.get_json(silent=True) or {}
     if isinstance(data.get("lore"), list):
         data["lore"] = _clean_lore(data["lore"], keep_turn=False)
+    if "characters" in data:
+        data["characters"] = _clean_characters(data.get("characters"))
     update_from(story, data)
     save_story(story)
     return jsonify(story)
@@ -795,7 +878,13 @@ def session_to_markdown(sess):
             continue
         if narrator:
             lines += ["*%s*" % narrator, ""]
-        if content:
+        segs = message_segments(m)
+        if segs:
+            # 一轮多角色：content 只有第一段，导出要把每个人的话都写出来
+            for who, text in segs:
+                lines += (["**%s**：%s" % (who, text), ""] if who
+                          else [text, ""])
+        elif content:
             who = (m.get("speaker") or "").strip()
             if who:
                 lines += ["**%s**：%s" % (who, content), ""]
@@ -836,6 +925,7 @@ def api_export_markdown(sid):
     sess = load_session(sid)
     if not sess:
         return jsonify({"error": "会话不存在"}), 404
+    ensure_characters(sess)   # 老存档里的坏角色字段先归一化，别让导出 500
     text = session_to_markdown(sess)
     name = _safe_download_name(sess.get("title"), "story")
     # mimetype 只给类型：charset 由 Flask 自己补，写在这里会变成两个
@@ -1072,6 +1162,8 @@ def api_restore_snapshot(sid, name):
     except StaleSession:
         return jsonify({"error": "这个对话在别处更新过，已重新读取",
                         "conflict": True}), 409
+    # 快照可能把 compressed_upto 退回去了：记忆索引里还有被删消息的明文
+    memory_store.forget(sid)
     return jsonify(load_session(sid))
 
 @app.get("/api/sessions/<sid>")
@@ -1079,8 +1171,9 @@ def api_get_session(sid):
     sess = load_session(sid)
     if not sess:
         return jsonify({"error": "会话不存在"}), 404
-    if sess.get("compressed_upto"):
-        memory_store.warm_async(sid)
+    # 老存档 / 坏导入可能留着数组类型的角色字段，先归一化再统计 token，
+    # 否则一打开就永久 500
+    ensure_characters(sess)
     sess["context_tokens"] = context_tokens(sess)
     sess["context"] = context_info(sess)
     if sess.get("story_id"):
@@ -1251,10 +1344,12 @@ def api_import_session():
     for key in TEXT_FIELDS:
         if isinstance(data.get(key), str):
             sess[key] = data[key]
+    _cap_import_texts(sess)
     if data.get("mode") in MODES:
         sess["mode"] = data["mode"]
     if isinstance(data.get("characters"), list):
-        sess["characters"] = [c for c in data["characters"] if isinstance(c, dict) and c.get("name")]
+        sess["characters"] = _clean_characters(data["characters"],
+                                               role_limit=ROLE_IMPORT_MAX)
     if isinstance(data.get("status"), dict):
         sess["status"] = data["status"]
     if isinstance(data.get("facts"), list):
@@ -1316,26 +1411,18 @@ def api_update_session(sid):
         _old_chars = [dict(c) for c in (sess.get("characters") or []) if isinstance(c, dict)]
         if custom_chars:
             # 用户手工编辑/删除/新增的角色表优先，随后由 ensure_characters 归一化
-            sess["characters"] = [
-                {
-                    "name": str(c.get("name") or ""),
-                    "role": str(c.get("role") or ""),
-                    "state": str(c.get("state") or ""),
-                    # 音色、语气和话痨值是用户在这张卡上选的，模型不碰
-                    "voice": str(c.get("voice") or ""),
-                    "style": str(c.get("style") or ""),
-                    "talkativeness": c.get("talkativeness", 50),
-                    "history": c.get("history") or [],
-                }
-                for c in data["characters"] if isinstance(c, dict)
-            ][:writing()["max_characters"]]
+            # 音色、语气和话痨值是用户在这张卡上选的，模型不碰
+            sess["characters"] = _clean_characters(
+                data["characters"], cap=writing()["max_characters"])
         chars = ensure_characters(sess)
         if custom_chars:
             # 角色表是唯一来源：第一个角色就是「AI 角色」，兼容旧字段。
             # 空表也要能存：用户把人全删了就是不想有人
             sess["ai_name"] = chars[0]["name"] if chars else ""
             sess["ai_role"] = chars[0]["role"] if chars else ""
-            _rename_all(sess, _renames(_old_chars, sess["characters"]))
+            old_names = {str(c.get("name") or "").strip() for c in _old_chars}
+            new_names = {str(c.get("name") or "").strip() for c in chars}
+            _rename_all(sess, _renames(_old_chars, chars), old_names - new_names)
             if chars and sess.get("title") in ("", DEFAULT_TITLE, "新对话"):
                 sess["title"] = "与%s的故事" % chars[0]["name"]
         elif len(chars) <= 1:
@@ -1618,6 +1705,7 @@ def api_rewind(sid):
             return jsonify({"error": "索引超出范围"}), 400
         _rewind_to(sess, index)
         save_session(sess)
+        memory_store.forget(sid)
         sess["context_tokens"] = context_tokens(sess)
         sess["context"] = context_info(sess)
         return jsonify(sess)
@@ -1650,6 +1738,7 @@ def api_branch(sid):
     cloned["created_at"] = now
     cloned["updated_at"] = now
     save_session(cloned)
+    memory_store.forget(cloned["id"])
     cloned["context_tokens"] = context_tokens(cloned)
     cloned["context"] = context_info(cloned)
     return jsonify(cloned)
@@ -1683,6 +1772,9 @@ def api_swipe_select(sid):
         _apply_swipe(msg, variants[to])
         msg["swipe"] = to
         save_session(sess)
+        if index < int(sess.get("compressed_upto") or 0):
+            # 这条回复在已压缩那段里：旧候选的明文还留在记忆索引里
+            memory_store.forget(sid)
         sess["context_tokens"] = context_tokens(sess)
         sess["context"] = context_info(sess)
         return jsonify(sess)
@@ -1755,10 +1847,14 @@ def api_edit_message(sid):
         if msg.get("role") != "user":
             # 只让用户改自己说过的话；改 AI 的台词既不自然，也会让状态对不上
             return jsonify({"error": "只能修改自己发的消息"}), 400
-        if text != (msg.get("content") or ""):
+        changed = text != (msg.get("content") or "")
+        if changed:
             msg["content"] = text
             msg["edited"] = True    # 界面上留个记号：后面的回复是对着旧话写的
         save_session(sess)
+        if changed and index < int(sess.get("compressed_upto") or 0):
+            # 改的是已压缩那段里的话：旧文本还在记忆索引里，清掉重建
+            memory_store.forget(sid)
         sess["context_tokens"] = context_tokens(sess)
         sess["context"] = context_info(sess)
         return jsonify(sess)
@@ -2163,6 +2259,22 @@ def _save_partial(sid, content, speaker="", use_rp=False, cast=None):
         return sess
 
 
+def _adopt_listed_characters(sess):
+    """把在场 / 离场名单里没建过卡的名字补成空卡，同步和后台路径共用。
+
+    模型常把新人物只写进名单、不给【新角色】标签，光等标签永远等不到。
+    必须排在 refresh_states 后面：present 就是它写的；放前面读到的还是旧名单。
+    """
+    me, _ai = role_labels(sess)
+    st = sess.get("status") or {}
+    known = {(c.get("name") or "").strip() for c in ensure_characters(sess)}
+    for raw in list(st.get("present") or []) + list(st.get("away") or []):
+        nm = str(raw or "").strip()
+        if nm == me or nm in known or not looks_like_name(nm):
+            continue
+        known.add(nm)
+        upsert_character(sess, {"name": nm})
+
 def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning=""):
     """一轮生成之后要落盘的所有副作用：消息、状态、账本、角色、轮次、存档。
 
@@ -2245,19 +2357,7 @@ def _commit_turn(s2, turn, use_rp, resume=False, defer_states=False, reasoning="
     # defer_states：正文已经能发了，这次调用挪到后台，别让人对着转圈等
     if not resume and not defer_states:
         refresh_states(s2, (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))
-    # 模型常把新人物只写进在场名单、不给【新角色】标签，光等标签永远等不到。
-    # 名单里出现不认识的名字就补一张空卡，人设留白，等模型下一轮再补【变化】。
-    # 这一步必须排在 refresh_states 后面：present 就是它写的，
-    # 放前面读到的还是上一轮的旧名单，新人物永远等不到建卡。
-    me, _ai = role_labels(s2)
-    st = s2.get("status") or {}
-    known = {(c.get("name") or "").strip() for c in ensure_characters(s2)}
-    for raw in list(st.get("present") or []) + list(st.get("away") or []):
-        nm = str(raw or "").strip()
-        if nm == me or nm in known or not looks_like_name(nm):
-            continue
-        known.add(nm)
-        upsert_character(s2, {"name": nm})
+    _adopt_listed_characters(s2)
     save_session(s2)
     return msg
 
@@ -2279,6 +2379,8 @@ def _start_states_refresh(sid, body, turn_no):
             if int(sess.get("turn") or 0) != int(turn_no):
                 return
             refresh_states(sess, body)
+            # 名单里出现的新人物也要补卡，和同步路径用同一套规则
+            _adopt_listed_characters(sess)
             # 落盘前再确认一次轮次：算的这几秒里用户可能又发了一句
             with get_session_lock(sid):
                 cur = load_session(sid)
@@ -2289,7 +2391,12 @@ def _start_states_refresh(sid, body, turn_no):
                 # 不管算没算出东西都要留记号：前端靠它判断「后台跑过了」。
                 # 只在有更新时才写的话，这一轮状态没变化，界面会一直等下去。
                 cur["states_done"] = int(turn_no)
-                save_session(cur)
+                try:
+                    # 算的这几秒里用户可能改了设定（role 等）：expect 用开始算
+                    # 时那份时间戳，磁盘变了就整份放弃，不能拿旧快照盖回去
+                    save_session(cur, expect=sess.get("updated_at"))
+                except StaleSession:
+                    return
         except Exception as exc:
             # 状态是锦上添花，后台崩了不能牵连已经发出去的正文；
             # 但得留一条，不然以后只能靠猜
@@ -2474,6 +2581,7 @@ def api_chat():
                 yield sse({"type": "error",
                            "message": "这一局在生成过程中被删掉了，刚写的内容没能存下。"})
                 return
+            swipe_upto = None
             if is_swipe:
                 # 真实会话到提交这一步才动：旧回复收成候选，再按它产生之前的
                 # 现场落下新回复。生成中途失败的话，旧回复一直留在会话里。
@@ -2487,12 +2595,16 @@ def api_chat():
                     return
                 prev_snap2 = _prev_snapshot(smsgs, len(smsgs) - 1)
                 variants = _swipe_variants(old)
+                swipe_upto = int(s2.get("compressed_upto") or 0)
                 _rewind_to(s2, len(smsgs) - 1)
                 if prev_snap2 is not None:
                     _restore_snapshot(s2, prev_snap2)
                 s2["pending_swipes"] = variants
             _commit_turn(s2, turn, use_rp, resume=bool(resume_from), defer_states=True,
                          reasoning="".join(reasoning))
+            if swipe_upto is not None and int(s2.get("compressed_upto") or 0) != swipe_upto:
+                # 换候选把压缩游标退回去了：旧索引里还留着上一版正文的明文
+                memory_store.forget(sid)
             # 状态更新要用这一轮的正文；不续写才有意义
             states_body = "" if resume_from else (
                 (turn.get("narrator") or "") + chr(10) + (turn.get("line") or ""))

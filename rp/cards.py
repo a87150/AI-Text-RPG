@@ -10,15 +10,20 @@ import os
 import struct
 import zlib
 
+from .stories import PLACEHOLDER
+
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 CARD_KEYWORDS = ("chara", "ccv3")
 MAX_CARD_TEXT = 8 * 1024 * 1024   # 解压上限：上传限 2 MB，给 4 倍余量挡解压炸弹
 LORE_MAX = 40                    # 跟 characters.LORE_MAX / 设定面板对齐
 
-# 统一结构里的文本字段，顺序也是「是不是一张空卡」的检查顺序
+# 统一结构里的文本字段（只用于解析）
 TEXT_KEYS = ("name", "description", "personality", "scenario", "first_mes",
              "mes_example", "system_prompt", "post_history_instructions",
              "creator_notes")
+# 会真正写进故事的文本字段；备选开场白 / 示例对话 / 作者备注不导入，不算有效内容
+CONTENT_KEYS = ("name", "description", "personality", "scenario", "first_mes",
+                "system_prompt", "post_history_instructions")
 
 
 class CardError(ValueError):
@@ -50,22 +55,47 @@ def _keys_text(value):
     return ",".join(p.strip() for p in parts if p.strip())
 
 
-def _clamp_order(value):
-    """insertion_order 夹到 -99..99，缺省或不是数字按 0。"""
+def _order(value):
+    """insertion_order 原样读出来；越界的统一在 _fit_orders 里收进 -99..99。"""
     try:
-        order = int(value if value is not None else 0)
-    except (TypeError, ValueError):
-        order = 0
-    return max(-99, min(99, order))
+        return int(value if value is not None else 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
-def _unzip(data, label, where):
-    """解 PNG 文本块里的 zlib 流，顺带挡住解压炸弹。"""
+def _fit_orders(lore):
+    """把世界书条目的 order 收进 -99..99，保留相对大小。
+
+    SillyTavern 的 insertion_order 常见到 100 / 200 / 300，逐条夹到 99 会把它们
+    压成同一个值。全在范围内时一个数都不动；有越界值时越界的按大小占到边界
+    两端，范围内的值尽量留在原值，只有跟两端抢位置时才挪。LORE_MAX 是 40，
+    -99..99 这 199 个位置够用。
+    """
+    values = sorted({entry["order"] for entry in lore})
+    if not values or (values[0] >= -99 and values[-1] <= 99):
+        return
+    lows = [v for v in values if v < -99]
+    mids = [v for v in values if -99 <= v <= 99]
+    highs = [v for v in values if v > 99]
+    fitted = {v: -99 + i for i, v in enumerate(lows)}
+    fitted.update({v: 99 - len(highs) + 1 + i for i, v in enumerate(highs)})
+    for i, v in enumerate(mids):
+        fitted[v] = max(v, -99 + len(lows) + i)
+    upper = 99 - len(highs)
+    for i in range(len(mids) - 1, -1, -1):
+        nxt = fitted[mids[i + 1]] if i + 1 < len(mids) else upper + 1
+        fitted[mids[i]] = min(fitted[mids[i]], upper - len(mids) + 1 + i, nxt - 1)
+    for entry in lore:
+        entry["order"] = fitted[entry["order"]]
+
+
+def _unzip(data, label, where, limit):
+    """解 PNG 文本块里的 zlib 流，顺带挡住解压炸弹；limit 是剩余累计预算。"""
     try:
         stream = zlib.decompressobj()
-        out = stream.decompress(data, MAX_CARD_TEXT + 1)
-        if len(out) > MAX_CARD_TEXT:
-            raise CardError(where + "PNG 的 %s 块解压后内容过大" % label)
+        out = stream.decompress(data, limit + 1)
+        if len(out) > limit:
+            raise CardError(where + "PNG 的 %s 块解压后内容超过累计上限" % label)
         if not stream.eof:
             raise CardError(where + "PNG 的 %s 块解压失败" % label)
         return out
@@ -88,8 +118,8 @@ def _decode_text(data):
         return data.decode("latin-1")
 
 
-def _read_text_chunk(ctype, payload, where):
-    """读一个 tEXt / zTXt / iTXt 块；不是角色卡关键字就返回 None。"""
+def _read_text_chunk(ctype, payload, where, remaining):
+    """读一个 tEXt / zTXt / iTXt 块；返回 (关键字, 文本, 解压占用)，不是角色卡关键字返回 None。"""
     sep = payload.find(b"\0")
     if sep < 0:
         raise CardError(where + "PNG 的 %s 块缺少关键字分隔符"
@@ -100,13 +130,14 @@ def _read_text_chunk(ctype, payload, where):
     label = ctype.decode("ascii")
     rest = payload[sep + 1:]
     if ctype == b"tEXt":
-        return keyword, _decode_text(rest)
+        return keyword, _decode_text(rest), 0
     if ctype == b"zTXt":
         if not rest:
             raise CardError(where + "PNG 的 %s 块缺少压缩方式" % label)
         if rest[0] != 0:
             raise CardError(where + "PNG 的 %s 块压缩方式不支持" % label)
-        return keyword, _decode_utf8(_unzip(rest[1:], label, where), where, label)
+        out = _unzip(rest[1:], label, where, remaining)
+        return keyword, _decode_utf8(out, where, label), len(out)
     # iTXt：压缩标志(1) + 压缩方式(1) + 语言标记\0 + 翻译关键字\0 + 正文
     if len(rest) < 2:
         raise CardError(where + "PNG 的 %s 块格式损坏" % label)
@@ -123,14 +154,18 @@ def _read_text_chunk(ctype, payload, where):
         raise CardError(where + "PNG 的 %s 块缺少翻译关键字" % label)
     blob = body[trans_end + 1:]
     if flag == 1:
-        blob = _unzip(blob, label, where)
-    return keyword, _decode_utf8(blob, where, label)
+        blob = _unzip(blob, label, where, remaining)
+        used = len(blob)
+    else:
+        used = 0
+    return keyword, _decode_utf8(blob, where, label), used
 
 
 def _png_texts(data, where):
     """遍历 PNG chunk，收下 chara / ccv3 的文本（关键字重复取最后一个）。"""
     pos = len(PNG_SIG)
     found = {}
+    remaining = MAX_CARD_TEXT
     while pos < len(data):
         if len(data) - pos < 8:
             raise CardError(where + "PNG 文件不完整（chunk 头被截断）")
@@ -150,9 +185,10 @@ def _png_texts(data, where):
         if ctype == b"IEND":
             break
         if ctype in (b"tEXt", b"zTXt", b"iTXt"):
-            item = _read_text_chunk(ctype, payload, where)
+            item = _read_text_chunk(ctype, payload, where, remaining)
             if item:
                 found[item[0]] = item[1]
+                remaining -= item[2]
     return found
 
 
@@ -179,13 +215,12 @@ def _json_from_text(text, where):
 
 
 def _has_content(card):
-    """整条卡的字段是不是全空；全空的卡导进来只会得到一份空设定。"""
-    for key in TEXT_KEYS:
+    """卡里有没有会真正写进故事的内容；全空的卡导进来只会得到一份空设定。"""
+    for key in CONTENT_KEYS:
         if card[key].strip():
             return True
-    if any(g.strip() for g in card["alternate_greetings"]):
-        return True
-    return bool(card["character_book"])
+    lore, resident = _card_lore(card["character_book"])
+    return bool(lore or resident)
 
 
 def _parse_card_obj(obj, where):
@@ -255,6 +290,36 @@ def parse_card(raw: bytes, filename: str = "") -> dict:
     return _parse_card_obj(obj, where)
 
 
+def _card_depth(entry):
+    """把 SillyTavern 的 insertion position 映射成本应用的 depth。
+
+    本应用只有两个位置：depth 0 是顶部那块独立世界书，depth N 是倒数第 N 条
+    消息前。ST 的 @D 写在 extensions.position == 4，深度在 extensions.depth：
+    1..20 直接对应；ST 的 depth 0 是整段提示词最底、本应用没有这个位置，
+    落到最近的 1。before_char / after_char / AN / 示例消息位置本应用分不出来，
+    一律落回 0。
+    """
+    ext = entry.get("extensions")
+    ext = ext if isinstance(ext, dict) else {}
+    pos = ext.get("position")
+    if pos is None:
+        pos = entry.get("position")
+    try:
+        pos = int(pos)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if pos != 4:
+        return 0
+    raw_depth = ext.get("depth")
+    if raw_depth is None:
+        raw_depth = entry.get("depth")
+    try:
+        depth = int(raw_depth or 0)
+    except (TypeError, ValueError, OverflowError):
+        depth = 0
+    return max(1, min(20, depth))
+
+
 def _card_lore(book):
     """把角色卡世界书拆成 lore 条目和没有 keys 的常驻设定。"""
     lore, resident = [], []
@@ -268,12 +333,19 @@ def _card_lore(book):
         if not content:
             continue
         keys = _keys_text(entry.get("keys"))
-        if not keys:
+        if entry.get("selective") is True:
+            # ponytail: 应用的世界书只有一组 OR keys，ST 的 keys 与 secondary_keys
+            # 同时命中表达不了，并进来会放宽触发条件；要精确得等应用支持 AND。
+            extra = _keys_text(entry.get("secondary_keys"))
+            if extra:
+                keys = ",".join(k for k in (keys + "," + extra).split(",") if k)
+        if not keys or entry.get("constant") is True:
             resident.append(content)
         elif len(lore) < LORE_MAX:
             lore.append({"keys": keys, "content": content,
-                         "order": _clamp_order(entry.get("insertion_order")),
-                         "depth": 0})
+                         "order": _order(entry.get("insertion_order")),
+                         "depth": _card_depth(entry)})
+    _fit_orders(lore)
     return lore, resident
 
 
@@ -333,3 +405,87 @@ def card_to_story(card: dict) -> dict:
         "opening": _text(card.get("first_mes")).strip(),
         "lore": lore,
     }
+
+def story_to_card(story: dict) -> dict:
+    """把代面故事映射成 SillyTavern V2 角色卡。"""
+    story = story if isinstance(story, dict) else {}
+    characters = [c for c in (story.get("characters") or []) if isinstance(c, dict)]
+    first = characters[0] if characters else {}
+
+    def text(value):
+        return _text(value).replace(PLACEHOLDER, "{{user}}").strip()
+
+    title = text(story.get("title")) or "未命名故事"
+    name = text(first.get("name"))[:24] or title[:40] or "角色"
+    role = text(first.get("role"))
+    others = []
+    for character in characters[1:]:
+        other_name = text(character.get("name"))
+        other_role = text(character.get("role"))
+        if other_name or other_role:
+            others.append("· %s%s" % (other_name, ("：" + other_role) if other_role else ""))
+    description = _join_blocks([
+        role,
+        ("【其他角色】\n" + "\n".join(others)) if others else "",
+    ])
+    scenario = text(story.get("world"))
+    user_role = text(story.get("user_role"))
+    if user_role:
+        scenario = _join_blocks([scenario, "【用户身份】\n" + user_role])
+
+    lore = []
+    for entry in story.get("lore") or []:
+        if not isinstance(entry, dict):
+            continue
+        content = text(entry.get("content"))
+        if not content:
+            continue
+        keys = [k.strip() for k in _text(entry.get("keys")).replace("，", ",").split(",")
+                if k.strip()]
+        try:
+            depth = max(0, min(20, int(entry.get("depth") or 0)))
+        except (TypeError, ValueError, OverflowError):
+            depth = 0
+        order = max(-99, min(99, _order(entry.get("order"))))
+        position = 4 if depth else 0
+        lore.append({
+            "keys": keys,
+            "content": content,
+            "enabled": True,
+            "constant": not keys,
+            "selective": False,
+            "insertion_order": order,
+            "position": position,
+            "depth": depth,
+            "extensions": {"position": position, "depth": depth},
+        })
+
+    notes = "由代面导出。原故事：%s" % title
+    if others:
+        notes += "；多角色故事以第一个角色为主卡，其他角色写进了人设。"
+    if user_role:
+        notes += "；用户身份写进了场景。"
+    talk = _talkativeness(first.get("talkativeness"))
+    ratio = round(talk / 100.0, 2)
+    book = ({"name": "故事世界书", "extensions": {}, "entries": lore}
+            if lore else None)
+    data = {
+        "name": name,
+        "description": description,
+        "personality": "",
+        "scenario": scenario,
+        "first_mes": text(story.get("opening")),
+        "mes_example": "",
+        "creator_notes": notes,
+        "system_prompt": text(story.get("rules")),
+        "post_history_instructions": "",
+        "alternate_greetings": [],
+        "tags": [],
+        "creator": "代面",
+        "character_version": "1.0",
+        "extensions": {"talkativeness": ratio},
+    }
+    if book:
+        data["character_book"] = book
+    return {"spec": "chara_card_v2", "spec_version": "2.0",
+            "data": data, "talkativeness": ratio}

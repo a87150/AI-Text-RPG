@@ -770,7 +770,7 @@ export function syncHeader() {
     const hasTarget = storyView ? !!state.selectedStory : !!state.session;
     exportBtn.disabled = state.busy || !hasTarget;
     exportBtn.title = storyView
-      ? '导出当前故事（JSON，可再导入）'
+      ? '导出当前故事（JSON，可再导入，也可导入 SillyTavern）'
       : '导出当前对话（Markdown）';
     const label = $('#btn-export-label');
     if (label) label.textContent = storyView ? '导出故事' : '导出 Markdown';
