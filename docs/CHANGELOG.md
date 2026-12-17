@@ -12,6 +12,8 @@
 
 **`LT_COVER_TIMEOUT` 真的能改了。** 以前默认的 `image.timeout=180` 会先占住值，环境变量永远走不到。现在设置页填了非默认值就听设置页，还是默认 180 时环境变量可以覆盖。
 
+**自检不再探测本机 Ollama。** `check.py` 里的本地模型列表改用固定假数据，并把 `requests.get` 换成一旦调用就失败的守卫；末尾会断言整轮没有网络访问。README 与开发文档同步更新，不再写“自检会探测 Ollama”。
+
 ## 1.71：SillyTavern 导出、备份去重与健康检查修复
 
 **导出故事也能直接导入 SillyTavern。** 故事导出的 JSON 保留代面自己的全部字段，同时带上 SillyTavern V2 角色卡的 `spec` / `data`：第一个角色作主卡，其他角色写进人设，世界观和用户身份进场景，规则进系统提示词，开场白会替换 `{主角}` 为 `{{user}}`，世界书映射成 `character_book`，话痨值写进 `extensions.talkativeness`。同一个文件在代面里仍能完整导入成故事，在 SillyTavern 里能当角色卡导入；多角色故事在 SillyTavern 那边以第一个角色为主卡。

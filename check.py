@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""自检：验证存储、统计与配置的核心不变量；会探测本机 Ollama，
-不调用云端模型。
+"""自检：验证存储、统计与配置的核心不变量；不访问网络——
+本机 Ollama 的模型列表用假数据，云端模型不调用。
 
 用法：python check.py
 """
@@ -144,6 +144,15 @@ def main():
     rp_api.completion_events = fake_completion_events
     lt.completion_events = fake_completion_events
     rp_characters.model_text = fake_model_text
+    # 自检不连本机 Ollama：模型列表走固定假数据，任何 GET 都直接失败。
+    _offline_models = ["dmtx/qwen3.5-9b-abliterated:latest", "qwen3.5:9b"]
+    rp_api.list_local_models = lambda timeout=8: list(_offline_models)
+    rp_config.list_local_models = rp_api.list_local_models
+    _net_gets = []
+    def _forbid_get(*args, **kwargs):
+        _net_gets.append(args[0] if args else kwargs.get("url") or "")
+        raise AssertionError("自检不允许访问网络")
+    rp_config.requests.get = _forbid_get
     client = lt.app.test_client()
     # 写接口只收 application/json（防跨站表单）。测试里嵌一个默认头，
     # 省得三四十处 client.delete(...) / client.post(url) 逐个补 json。
@@ -5901,6 +5910,7 @@ print("ok")
         rp_covers.THUMBS_DIR = _prune_orig[2]
         rp_stories._cover_sweep_at["t"] = _prune_orig[3]
 
+    check("自检没有访问网络", not _net_gets, str(_net_gets[:3]))
     shutil.rmtree(TMP_DIR, ignore_errors=True)
     if FAILED:
         print("")

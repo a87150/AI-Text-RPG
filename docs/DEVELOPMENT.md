@@ -17,7 +17,7 @@ node --check static/js/ui.js
 
 ## check.py
 
-`python check.py` 是唯一的测试入口，通常十秒内跑完（套件变多后本机约 8 秒），全绿才提交。它只探测本机 Ollama（3 次模型列表请求，单次超时 8 秒），除此之外不发网络请求。它自己搭一个临时数据目录跑整套流程：
+`python check.py` 是唯一的测试入口，通常十秒内跑完（套件变多后本机约 8 秒），全绿才提交。它不访问网络：本机 Ollama 的模型列表用固定假数据，云端模型和生成器都被替换。它自己搭一个临时数据目录跑整套流程：
 
 ```python
 TMP_DIR = tempfile.mkdtemp(prefix="lt-check-")
