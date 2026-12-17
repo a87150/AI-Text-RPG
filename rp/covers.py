@@ -17,7 +17,7 @@ import uuid
 
 import requests
 
-from .config import BASE_DIR, DATA_DIR
+from .config import BASE_DIR, DATA_DIR, IMAGE_DEFAULTS
 
 COVERS_DIR = os.path.join(DATA_DIR, "covers")
 THUMBS_DIR = os.path.join(COVERS_DIR, "thumbs")
@@ -47,9 +47,11 @@ NODE_SAVE = "30"
 # 封面是竖图：832x1216 在 SDXL 系的常见比例里不会糊
 COVER_W, COVER_H = 832, 1216
 def gen_timeout():
-    """生一张要多久取决于显卡。设置里填的优先，其次 LT_COVER_TIMEOUT，默认 180 秒。"""
+    """设置里改成非默认值优先；还是默认 180 时，LT_COVER_TIMEOUT 可覆盖。"""
     from .config import image_conf
-    raw = image_conf().get("timeout") or os.environ.get("LT_COVER_TIMEOUT") or 180
+    raw = image_conf().get("timeout")
+    if raw in (None, "", 0) or raw == IMAGE_DEFAULTS["timeout"]:
+        raw = os.environ.get("LT_COVER_TIMEOUT") or raw or 180
     try:
         return max(30, int(raw))
     except (TypeError, ValueError):

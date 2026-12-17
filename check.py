@@ -90,6 +90,27 @@ def check(name, ok, detail=""):
         FAILED.append(name + where)
 
 
+def _wait_until(pred, timeout=5.0, step=0.02):
+    """轮询到条件成立或超时；并发行为测试用它等后台线程落盘。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(step)
+    return bool(pred())
+
+
+def _sse_events(resp):
+    out = []
+    for _ln in resp.get_data(as_text=True).splitlines():
+        if _ln.startswith("data: "):
+            try:
+                out.append(json.loads(_ln[6:]))
+            except json.JSONDecodeError:
+                pass
+    return out
+
+
 MODE = {"kind": "error"}
 TURN_TEXT = (
     "【旁白】雨还在下，走廊的灯闪了一下。\n"
@@ -1987,9 +2008,27 @@ def main():
         rp_context.model_text = _orig_model_text
 
     # 47. 压缩失败不能每轮都重试，得有退避
-    _ctxsrc = (ROOT / "rp" / "context.py").read_text(encoding="utf-8")
-    check("压缩失败有退避", "_COMPRESS_RETRY_SECS" in _ctxsrc and "_compress_fail_at" in _ctxsrc)
-    check("压缩切点对齐用户发言", 'messages[split].get("role") != "user"' in _ctxsrc)
+    _backoff_calls = []
+    _orig_compress = rp_context.compress_session
+    def _boom_compress(sid, *a, **k):
+        _backoff_calls.append(sid)
+        raise RuntimeError("离线自检：压缩失败")
+    rp_context.compress_session = _boom_compress
+    try:
+        rp_context.background_compress("tts-backoff-probe")
+        _wait_until(lambda: len(_backoff_calls) >= 1, 2)
+        _wait_until(lambda: "tts-backoff-probe" not in
+                    getattr(rp_context, "_compress_inflight", set()), 2)
+        time.sleep(0.05)
+        rp_context.background_compress("tts-backoff-probe")
+        time.sleep(0.25)
+        _backoff_n = len(_backoff_calls)
+    finally:
+        rp_context.compress_session = _orig_compress
+        getattr(rp_context, "_compress_fail_at", {}).pop("tts-backoff-probe", None)
+        getattr(rp_context, "_compress_inflight", set()).discard("tts-backoff-probe")
+    check("压缩失败有退避", _backoff_n == 1, str(_backoff_n))
+    # 切点对齐用户发言已经由上面「游标落在用户发言上」的行为断言锁住
 
     # 48. 重写砍进摘要范围时，游标要退，保证重写点前面还留着原文
     _rs2 = client.post("/api/sessions", json={}).get_json()
@@ -2224,8 +2263,6 @@ def main():
     check("但记下了待定角色", (_full.get("pending_character") or {}).get("name") == "丙",
           str(_full.get("pending_character")))
     rp_config.save_writing({"max_characters": 4}, persist=False)
-    _apijs = (ROOT / "rp" / "api.py").read_text(encoding="utf-8")
-    check("有让用户取舍的接口", "/character-pick" in _apijs)
     _chjs = (ROOT / "static" / "js" / "chat.js").read_text(encoding="utf-8")
     _uijs2 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("前端会弹选择框", "askCharacterPick" in _chjs and "export function askCharacterPick" in _uijs2)
@@ -2285,10 +2322,16 @@ def main():
     check("弹层里没有叫 state 的局部变量", "const state =" not in _pop and "let state =" not in _pop)
     check("状况行始终存在", "['状况'" in _pop)
     check("只要状况，不要额外的最近一行", "lastSaid" not in _pop and "['最近'" not in _pop)
-    check("在场名单会剔掉「无」这类占位", "_clean_names" in rp_characters.__dict__ or "def _clean_names" in
-          (ROOT / "rp" / "characters.py").read_text(encoding="utf-8"))
+    _clean_status = rp_characters.extract_status(
+        "[[地点：屋|在场：无，甲，甲，乙，暂无]]")[1]
+    check("在场名单会剔掉「无」这类占位",
+          _clean_status.get("present") == ["甲", "乙"],
+          str(_clean_status.get("present")))
+    _many_status = rp_characters.extract_status(
+        "[[在场：甲，乙，丙，丁，戊，己]]")[1]
     check("在场名单不再被角色数硬截断",
-          'names = _clean_names(value)' in (ROOT / "rp" / "characters.py").read_text(encoding="utf-8"))
+          _many_status.get("present") == ["甲", "乙", "丙", "丁", "戊", "己"],
+          str(_many_status.get("present")))
 
     # 66. 四层对账：常量 / 界面 min-max / 磁盘现值 / 代码引用，任何一层对不上就报
     _html66 = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
@@ -2375,13 +2418,99 @@ def main():
     _m68b = rp_storage.load_session(_p68["id"])["messages"]
     check("已存过的半截不重复插入", len(_m68b) == 1, str(len(_m68b)))
 
-    _api68 = (ROOT / "rp" / "api.py").read_text(encoding="utf-8")
     # 断连和喊停必须分开：刷新页面只是不看了，不该把正在写的一轮掐掉。
-    # 只有 /api/chat/stop 置位才算用户不要了
-    check("生成跑在独立线程里", "threading.Thread(target=runner" in _api68)
-    check("断连不再当取消", 'cancelled["flag"]' not in _api68)
-    check("写盘前检查停止标志", _api68.count("if stop_requested(sid):") >= 2)
-    check("停止时把半截存下", "_save_partial(sid" in _api68)
+    # 只有 /api/chat/stop 置位才算用户不要了。
+    def _stop_probe_sid():
+        _sid = client.post("/api/sessions", json={}).get_json()["id"]
+        _row = rp_storage.load_session(_sid) or {}
+        _row["mode"] = "rp"
+        _row["user_name"] = "我"
+        _row["characters"] = [{"name": "甲", "role": "", "state": "",
+                               "history": []}]
+        rp_storage.save_session(_row)
+        return _sid
+
+    def _last_msg(_sid):
+        _msgs = (rp_storage.load_session(_sid) or {}).get("messages") or []
+        return _msgs[-1] if _msgs else {}
+
+    _disc_sid = _stop_probe_sid()
+    _disc_release = threading.Event()
+    _disc_orig_events = rp_api.completion_events
+    def _disc_events(messages, **kw):
+        yield {"type": "delta", "content": "【甲】前半句"}
+        _disc_release.wait(5)
+        yield {"type": "final", "text": TURN_TEXT, "attempts": 1,
+               "reasoning": ""}
+    rp_api.completion_events = _disc_events
+    try:
+        _disc_resp = client.post(
+            "/api/chat", json={"session_id": _disc_sid, "message": "我推门。"},
+            buffered=False)
+        _disc_it = iter(_disc_resp.response)
+        try:
+            next(_disc_it)
+        except StopIteration:
+            pass
+        _disc_resp.close()
+        _disc_release.set()
+        _disc_waited = _wait_until(lambda: not rp_storage.is_busy(_disc_sid), 5)
+    finally:
+        _disc_release.set()
+        rp_api.completion_events = _disc_orig_events
+    _disc_msgs = (rp_storage.load_session(_disc_sid) or {}).get("messages") or []
+    check("断连不会掐掉正在写的一轮",
+          _disc_waited and bool(_disc_msgs)
+          and _disc_msgs[-1].get("role") == "assistant"
+          and not _disc_msgs[-1].get("partial"),
+          str([(m.get("role"), m.get("partial")) for m in _disc_msgs]))
+
+    _part_sid = _stop_probe_sid()
+    _part_orig_events = rp_api.completion_events
+    def _part_events(messages, **kw):
+        rp_storage.request_stop(_part_sid)
+        yield {"type": "delta", "content": "【甲】半句话"}
+        yield {"type": "stopped"}
+    rp_api.completion_events = _part_events
+    try:
+        client.post("/api/chat", json={"session_id": _part_sid,
+                                            "message": "我推门。"})
+        _wait_until(lambda: not rp_storage.is_busy(_part_sid), 5)
+    finally:
+        _wait_until(lambda: not rp_storage.is_busy(_part_sid), 5)
+        rp_storage.clear_stop(_part_sid)
+        rp_api.completion_events = _part_orig_events
+    _wait_until(lambda: _last_msg(_part_sid).get("partial") is True, 3)
+    _part_msg = _last_msg(_part_sid)
+    _part_body = ((_part_msg.get("content") or "")
+                  + "".join(x.get("text") or ""
+                              for x in (_part_msg.get("lines") or [])))
+    check("停止时把半截存下",
+          _part_msg.get("partial") is True and "半句话" in _part_body,
+          str(_part_msg)[:200])
+
+    _pre_sid = _stop_probe_sid()
+    _pre_orig_events = rp_api.completion_events
+    def _pre_events(messages, **kw):
+        rp_storage.request_stop(_pre_sid)
+        yield {"type": "final", "text": TURN_TEXT, "attempts": 1,
+               "reasoning": ""}
+    rp_api.completion_events = _pre_events
+    try:
+        _pre_resp = client.post(
+            "/api/chat", json={"session_id": _pre_sid, "message": "我推门。"})
+        _wait_until(lambda: not rp_storage.is_busy(_pre_sid), 5)
+    finally:
+        _wait_until(lambda: not rp_storage.is_busy(_pre_sid), 5)
+        rp_storage.clear_stop(_pre_sid)
+        rp_api.completion_events = _pre_orig_events
+    _pre_partial = _wait_until(
+        lambda: _last_msg(_pre_sid).get("partial") is True, 3)
+    _pre_msg = _last_msg(_pre_sid)
+    check("提交前喊停不再写成一整轮",
+          '"type": "done"' not in _pre_resp.get_data(as_text=True)
+          and _pre_partial and _pre_msg.get("partial") is True,
+          str(_pre_msg)[:200])
     _st68 = (ROOT / "rp" / "prompts" / "status.md").read_text(encoding="utf-8")
     check("物品与事实分工写进提示词",
           "物品只管「此刻谁手里有什么」" in _st68 and "反例" in _st68)
@@ -3441,8 +3570,19 @@ def main():
     check("日志不写剧情原文", "raw=answer[" not in _api)
 
     # 地点只走 location：写进 place 等于丢到无人读的键
-    _ch = (ROOT / "rp" / "characters.py").read_text(encoding="utf-8")
-    check("地点统一写 location", 'st["place"]' not in _ch and 'st["location"] = place' in _ch)
+    _loc_sess = {"id": "t-loc", "characters": [{"name": "甲", "state": ""}],
+                 "status": {}, "user_name": "我"}
+    _loc_orig = rp_characters.model_text
+    rp_characters.model_text = lambda *a, **k: (
+        "场景：地点=某酒馆｜在场=甲｜离场=" + chr(10) + "状态：靠在柜台边")
+    try:
+        rp_characters.refresh_states(_loc_sess, "甲走进了酒馆。")
+    finally:
+        rp_characters.model_text = _loc_orig
+    _loc_st = _loc_sess.get("status") or {}
+    check("地点统一写 location",
+          _loc_st.get("location") == "某酒馆" and "place" not in _loc_st,
+          str(_loc_st)[:200])
 
     # 文档与实现的路由数对得上
     _doc = (ROOT / "docs" / "DATA.md").read_text(encoding="utf-8")
@@ -3567,10 +3707,27 @@ def main():
     check("封面生图有后台任务入口", hasattr(rp_covers, "start_job"))
     check("封面进度可查", hasattr(rp_covers, "job_of"))
     check("未知任务返回 None", rp_covers.job_of("no-such-story") is None)
-    check("生图超时默认不低于 120 秒", rp_covers.gen_timeout() >= 120, str(rp_covers.gen_timeout()))
-    check("生图超时可配置",
-          "LT_COVER_TIMEOUT" in (ROOT / "rp" / "covers.py").read_text(encoding="utf-8"))
-    check("进度接口已公开", "/cover/job" in _api)
+    _img_prev = rp_config.image_conf()
+    _cover_timeout_env = os.environ.pop("LT_COVER_TIMEOUT", None)
+    try:
+        check("生图超时默认不低于 120 秒", rp_covers.gen_timeout() >= 120,
+              str(rp_covers.gen_timeout()))
+        rp_config.save_image_conf({"timeout": 321})
+        check("生图超时按设置可配", rp_covers.gen_timeout() == 321,
+              str(rp_covers.gen_timeout()))
+        rp_config.save_image_conf({"timeout": 180})
+        os.environ["LT_COVER_TIMEOUT"] = "90"
+        check("默认超时可被环境变量覆盖", rp_covers.gen_timeout() == 90,
+              str(rp_covers.gen_timeout()))
+        rp_config.save_image_conf({"timeout": 321})
+        check("设置的非默认超时优先于环境变量", rp_covers.gen_timeout() == 321,
+              str(rp_covers.gen_timeout()))
+    finally:
+        rp_config.save_image_conf({"timeout": _img_prev.get("timeout") or 180})
+        if _cover_timeout_env is None:
+            os.environ.pop("LT_COVER_TIMEOUT", None)
+        else:
+            os.environ["LT_COVER_TIMEOUT"] = _cover_timeout_env
 
     # 98. 删故事要连带删它的封面，否则 covers 里全是孤儿图
     _ds = rp_stories.new_story("删图测试")
@@ -3659,8 +3816,29 @@ def main():
 
     # 101. 一次生成只能落一份图：ComfyUI 写在哪就用哪张，不再拄一份
     check("生图文件前缀已固定", isinstance(_cov.SAVE_PREFIX, str) and _cov.SAVE_PREFIX)
-    check("custom_path 指向封面目录",
-          '"custom_path"] = COVERS_DIR' in (ROOT / "rp" / "covers.py").read_text(encoding="utf-8"))
+    class _StopWorkflow(Exception):
+        pass
+    _wf_orig_load = rp_covers._load_workflow
+    _wf_orig_submit = rp_covers._submit
+    _wf_seen = {}
+    def _wf_submit(wf):
+        _wf_seen["wf"] = wf
+        raise _StopWorkflow()
+    rp_covers._load_workflow = lambda: {rp_covers.NODE_SAVE: {"inputs": {}}}
+    rp_covers._submit = _wf_submit
+    try:
+        try:
+            rp_covers.generate("雨夜码头")
+        except _StopWorkflow:
+            pass
+    finally:
+        rp_covers._load_workflow = _wf_orig_load
+        rp_covers._submit = _wf_orig_submit
+    _wf_save = (((_wf_seen.get("wf") or {}).get(rp_covers.NODE_SAVE) or {})
+                .get("inputs") or {})
+    check("生图工作流带自定义输出目录",
+          _wf_save.get("custom_path") == rp_covers.COVERS_DIR,
+          str(_wf_save)[:200])
     _pf = _cov.SAVE_PREFIX + "_zz_probe.jpg"
     _pp = os.path.join(_cov.COVERS_DIR, _pf)
     open(_pp, "wb").write(b"x")
@@ -3726,10 +3904,6 @@ def main():
     import shutil as _sh95
     _sh95.rmtree(os.path.join(rp_config.DATA_DIR, "snapshots", _sid95), ignore_errors=True)
 
-    _bk95 = (ROOT / "rp" / "backup.py").read_text(encoding="utf-8")
-    check("备份恢复是原子写", "os.replace(tmp, target)" in _bk95)
-    _cfg95 = (ROOT / "rp" / "config.py").read_text(encoding="utf-8")
-    check("设置写盘失败会记下来", "_persist_error" in _cfg95 and "persist_error()" in _cfg95)
     # 把设置文件指到不存在的目录，让写盘必然失败，看响应是不是真变成 500。
     # 只断言"函数还在"是不够的：返回元组时 Flask 会砸成 TypeError，比原来更糟。
     _saved_path = rp_config.SETTINGS_PATH
@@ -3744,15 +3918,33 @@ def main():
     _ok = client.put("/api/speech-config", json={"mode": "off"})
     check("上一次失败不牵连下一个请求", _ok.status_code == 200,
           "实际 %d" % _ok.status_code)
-    check("会话在生成途中被删会报错而非静默丢弃", "stream.lost" in _api)
+    _lost_sid = client.post("/api/sessions", json={}).get_json()["id"]
+    _lost_orig_events = rp_api.completion_events
+    def _lost_events(messages, **kw):
+        yield {"type": "delta", "content": "他推门进来。"}
+        _lost_path = rp_storage.session_path(_lost_sid)
+        if _lost_path:
+            try:
+                os.remove(_lost_path)
+            except OSError:
+                pass
+        yield {"type": "final", "text": "他推门进来。", "attempts": 1,
+               "reasoning": ""}
+    rp_api.completion_events = _lost_events
+    try:
+        _lost_resp = client.post("/api/chat", json={"session_id": _lost_sid,
+                                                    "message": "我推门。"})
+        _wait_until(lambda: not rp_storage.is_busy(_lost_sid), 5)
+    finally:
+        rp_api.completion_events = _lost_orig_events
+    check("会话在生成途中被删会报错而非静默丢弃",
+          "在生成过程中被删掉了" in _lost_resp.get_data(as_text=True))
     _ui95 = (ROOT / "static" / "js" / "ui.js").read_text(encoding="utf-8")
     check("朗读失败会告诉用户", "ttsWarned" in _ui95)
 
     # 96. 剩下那批 P2 的回归。同样的规矩：认行为，别只 grep 源码。
 
     # 生图任务不能卡在 running：收尾一步抛异常也得把状态改掉
-    _cov = ROOT / "rp" / "covers.py"
-    _cov_src = _cov.read_text(encoding="utf-8")
     # 真跑一遍：让最后那步写盘抛异常，状态必须变成 error，不能停在 running
     _job_orig = (rp_covers.generate, rp_stories.load_story,
                  rp_covers.make_thumb, rp_stories.save_story, rp_stories.set_cover)
@@ -3773,7 +3965,31 @@ def main():
          rp_covers.make_thumb, rp_stories.save_story,
          rp_stories.set_cover) = _job_orig
     check("生图收尾出错不会卡在 running", _job.get("state") == "error", str(_job))
-    check("生图僵尸任务会过期", "limit = (timeout or gen_timeout()) + 120" in _cov_src)
+    _zj_orig_run = rp_covers._run_job
+    _zj_orig = rp_covers._JOBS.get("zz-zombie-probe")
+    rp_covers._run_job = lambda *a, **k: None
+    try:
+        rp_covers._JOBS["zz-zombie-probe"] = {
+            "state": "running", "started": time.time() - 300,
+            "prompt": "old", "error": "", "cover": ""}
+        rp_covers.start_job("zz-zombie-probe", "new", "", timeout=1)
+        _zj_old = rp_covers.job_of("zz-zombie-probe") or {}
+        rp_covers._JOBS["zz-zombie-probe"] = {
+            "state": "running", "started": time.time() - 30,
+            "prompt": "old", "error": "", "cover": ""}
+        _zj_kept = rp_covers.start_job("zz-zombie-probe", "newer", "",
+                                       timeout=1) or {}
+    finally:
+        rp_covers._run_job = _zj_orig_run
+        if _zj_orig is None:
+            rp_covers._JOBS.pop("zz-zombie-probe", None)
+        else:
+            rp_covers._JOBS["zz-zombie-probe"] = _zj_orig
+    check("生图僵尸任务会过期",
+          _zj_old.get("state") == "running" and _zj_old.get("prompt") == "new",
+          str(_zj_old))
+    check("还活着的生图任务不重复提交", _zj_kept.get("prompt") == "old",
+          str(_zj_kept))
 
     # 工作流校验要能拦住「节点在、但没 inputs」的那种
     _bad_wf = {n: {"class_type": "X"} for n in rp_covers.NODE_ROLES}
@@ -3906,13 +4122,77 @@ def main():
 
     # 123. 状态更新挪到后台：正文一完就发 done，算完留个记号给前端来取。
     # 计算期间绝不能持会话锁——模型请求几秒起步，持锁会把这一局的 GET 全堵住。
-    _api123 = (ROOT / 'rp' / 'api.py').read_text(encoding='utf-8')
     _chat123 = (ROOT / 'static' / 'js' / 'chat.js').read_text(encoding='utf-8')
-    check('状态更新挪到后台线程', 'def _start_states_refresh' in _api123)
-    check('提交时不再同步算状态', 'defer_states=True' in _api123)
-    check('后台算状态时不持锁', '算的时候**不持锁**' in _api123)
-    check('done 带上待算标记', '"states_pending": bool(states_body)' in _api123)
-    check('算完留轮次记号给前端取', 'cur["states_done"] = int(turn_no)' in _api123)
+    _bg_sid = client.post("/api/sessions", json={}).get_json()["id"]
+    _bg_row = rp_storage.load_session(_bg_sid) or {}
+    _bg_row["mode"] = "rp"
+    _bg_row["user_name"] = "我"
+    _bg_row["characters"] = [{"name": "甲", "role": "", "state": "",
+                               "history": []}]
+    rp_storage.save_session(_bg_row)
+    _bg_entered = threading.Event()
+    _bg_release = threading.Event()
+    _bg_calls = []
+    _bg_orig_refresh = rp_api.refresh_states
+    _bg_orig_events = rp_api.completion_events
+    _bg_orig_compress = rp_api.background_compress
+    def _bg_refresh(sess, body):
+        _bg_calls.append((threading.get_ident(), body))
+        _bg_entered.set()
+        _bg_release.wait(5)
+    def _bg_stream(messages, **kw):
+        yield {"type": "delta", "content": TURN_TEXT}
+        yield {"type": "final", "text": TURN_TEXT, "attempts": 1,
+               "reasoning": ""}
+    rp_api.refresh_states = _bg_refresh
+    rp_api.completion_events = _bg_stream
+    # 后台压缩也会短暂拿同一把锁；这里只验状态更新本身不持锁
+    rp_api.background_compress = lambda sid: None
+    _bg_result = {}
+    def _bg_request():
+        _bg_result["tid"] = threading.get_ident()
+        _bg_result["client"] = lt.app.test_client()
+        _bg_result["client"].environ_base = {"CONTENT_TYPE": "application/json"}
+        _bg_result["resp"] = _bg_result["client"].post(
+            "/api/chat", json={"session_id": _bg_sid, "message": "我推门。"})
+    _bg_thread = threading.Thread(target=_bg_request, daemon=True)
+    _bg_returned = False
+    _bg_free = False
+    _bg_thread.start()
+    try:
+        _bg_entered.wait(5)
+        _bg_thread.join(3)
+        _bg_returned = not _bg_thread.is_alive()
+        _bg_lock = rp_storage.get_session_lock(_bg_sid)
+        _bg_free = _bg_lock.acquire(blocking=False)
+        if _bg_free:
+            _bg_lock.release()
+        _bg_release.set()
+        _bg_thread.join(5)
+    finally:
+        _bg_release.set()
+        rp_api.refresh_states = _bg_orig_refresh
+        rp_api.completion_events = _bg_orig_events
+        rp_api.background_compress = _bg_orig_compress
+        if _bg_thread.is_alive():
+            _bg_thread.join(5)
+    _bg_done = ([e for e in _sse_events(_bg_result["resp"])
+                 if e.get("type") == "done"]
+                if _bg_result.get("resp") is not None else [])
+    check("正文请求不等状态更新算完", _bg_returned, str(_bg_calls))
+    check("后台算状态时不握会话锁", _bg_free)
+    check("状态更新跑在另一条线程",
+          bool(_bg_calls) and _bg_calls[0][0] != _bg_result.get("tid"),
+          str(_bg_calls[:1]) + " vs " + str(_bg_result.get("tid")))
+    check("done 带上待算标记",
+          bool(_bg_done) and _bg_done[0].get("states_pending") is True,
+          str(_bg_done)[:200])
+    _bg_turn = _bg_done[0].get("turn_no") if _bg_done else None
+    _bg_settled = bool(_bg_turn) and _wait_until(
+        lambda: int((rp_storage.load_session(_bg_sid) or {})
+                    .get("states_done") or 0) == int(_bg_turn), 3)
+    check("算完留轮次记号给前端取", _bg_settled,
+          str((rp_storage.load_session(_bg_sid) or {}).get("states_done")))
     check('前端按记号判断算没算完', 'states_done' in _chat123 and 'waitStates' in _chat123)
 
     # 122. 状态键按对话共享：一张卡写了键，同对话别的角色按它记；
@@ -3977,15 +4257,46 @@ def main():
     _bk2 = rp_storage.load_session(_bkid)
     _bk2["world"] = "备份之后改坏的"
     rp_storage.save_session(_bk2)
-    _res = client.post("/api/backups/%s/restore" % _name, json={})
+    _atomic = []
+    _orig_replace = os.replace
+    def _spy_replace(src, dst):
+        _atomic.append((src, dst))
+        return _orig_replace(src, dst)
+    os.replace = _spy_replace
+    try:
+        _res = client.post("/api/backups/%s/restore" % _name, json={})
+    finally:
+        os.replace = _orig_replace
     check("备份能还原", _res.status_code == 200, str(_res.status_code))
     _back = rp_storage.load_session(_bkid) or {}
     check("还原把内容退回去了", _back.get("world") == "备份时的世界",
           repr(_back.get("world")))
 
-    # 还原是原子写：包里的路径不许写出 data/ 外面
-    check("还原不会写出数据目录", "os.replace(tmp, target)" in
-          (ROOT / "rp" / "backup.py").read_text(encoding="utf-8"))
+    check("还原按临时文件原子替换",
+          any(str(src).endswith(".restore.tmp")
+              and str(dst).startswith(os.path.normpath(rp_config.DATA_DIR) + os.sep)
+              for src, dst in _atomic),
+          str(_atomic)[:200])
+    # 包里的路径不许跑出 data/ 外面
+    _evil_name = "lt-data-20990101-000000-evil.zip"
+    _evil_path = os.path.join(rp_backup.BACKUP_DIR, _evil_name)
+    _evil_out = os.path.normpath(os.path.join(rp_config.DATA_DIR, "..",
+                                              "zz-restore-escape.json"))
+    rp_backup.ensure_dir()
+    with zipfile.ZipFile(_evil_path, "w") as _evil_zf:
+        _evil_zf.writestr("data/../zz-restore-escape.json", "{}")
+    _evil_written = False
+    try:
+        rp_backup.restore(_evil_name)
+        _evil_written = os.path.exists(_evil_out)
+    finally:
+        try:
+            os.remove(_evil_path)
+        except OSError:
+            pass
+        if os.path.exists(_evil_out):
+            os.remove(_evil_out)
+    check("还原不会写出数据目录", not _evil_written)
 
     # 99. 设定快照回滚要把角色卡还原，同时不能抹掉聊出来的 state/history。
     # 这条是补漏：RUNTIME_KEYS 曾经整个排掉 characters，角色卡回滚全失效，
@@ -4457,36 +4768,161 @@ def main():
 
     # 121. 重发要能退回那一轮自动建的角色。快照里得存名单；rewind 要先用
     # 被删掉那条回复身上的 snap——重发最后一条时剩下的全是用户消息，没有 snap。
-    _api121 = (ROOT / 'rp' / 'api.py').read_text(encoding='utf-8')
-    check('快照存角色名单', '"names": names' in _api121)
-    check('回退按名单删掉新角色', 'keep = {str(n) for n in names}' in _api121)
-    check('rewind 先用被删那条的现场', 'msgs[index].get("snap")' in _api121)
+    _snap_row = {"characters": [{"name": "甲", "state": "站着"},
+                                {"name": "乙", "state": "进门"}],
+                 "status": {"present": ["甲"]}}
+    _snap = rp_api._state_snapshot(_snap_row)
+    check('快照存角色名单', _snap.get("names") == ["甲", "乙"],
+          str(_snap.get("names")))
+    _rw_names = {
+        "turn": 2,
+        "messages": [
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1", "turn": 1,
+             "snap": {"status": {"present": ["甲", "乙"]},
+                      "states": {}, "names": ["甲", "乙"]}},
+            {"role": "user", "content": "u2"},
+            {"role": "assistant", "content": "a2", "turn": 2,
+             "snap": {"status": {"present": ["甲"]},
+                      "states": {}, "names": ["甲"]}},
+        ],
+        "characters": [{"name": "甲", "state": "a"},
+                       {"name": "乙", "state": "b"}],
+        "status": {},
+    }
+    rp_api._rewind_to(_rw_names, 3)
+    check('回退按被删那条的名单删掉新角色',
+          [c.get("name") for c in _rw_names.get("characters") or []] == ["甲"],
+          str(_rw_names.get("characters")))
 
     # 120. 模型在「键：值」的格式里只会照抄已知角色，新人物一次都没主动写过。
     # 所以有候选名时再单独问一句「正文里被写到的人是谁」，差集在本地做。
     # 注意问法：问成「不在名单里的人是谁」它会答「无」——它认为新名字就是名单里那个。
-    _c120 = (ROOT / 'rp' / 'characters.py').read_text(encoding='utf-8')
-    check('状态更新会单独问正文里都有谁', '这段正文里被写到的人叫什么' in _c120)
-    check('只在有候选时才多问一次', 'if cand:' in _c120)
-    check('新人单独并进在场，不放松 _names 的路人过滤', 'on is not None and _extra' in _c120)
+    _t120 = {"id": "t120", "characters": [{"name": "甲", "state": ""}],
+             "status": {}, "user_name": "我"}
+    _t120_calls = []
+    _t120_orig = rp_characters.model_text
+    def _t120_model(messages, **kw):
+        _t120_calls.append(messages)
+        if len(_t120_calls) == 1:
+            return "场景：地点=屋｜在场=甲,路人｜离场="
+        return "沈青"
+    rp_characters.model_text = _t120_model
+    try:
+        rp_characters.refresh_states(_t120, "沈青推门进来。")
+    finally:
+        rp_characters.model_text = _t120_orig
+    _t120_present = (_t120.get("status") or {}).get("present") or []
+    check('状态更新会单独问正文里都有谁', len(_t120_calls) == 2,
+          str(len(_t120_calls)))
+    check('新人单独并进在场', '沈青' in _t120_present, str(_t120_present))
+    check('路人仍被在场名单过滤', '路人' not in _t120_present, str(_t120_present))
+    _t120b = {"id": "t120b", "characters": [{"name": "甲", "state": ""}],
+              "status": {}, "user_name": "我"}
+    _t120b_calls = []
+    def _t120b_model(messages, **kw):
+        _t120b_calls.append(messages)
+        return "场景：地点=屋｜在场=甲｜离场="
+    rp_characters.model_text = _t120b_model
+    try:
+        rp_characters.refresh_states(_t120b, "甲坐下。")
+    finally:
+        rp_characters.model_text = _t120_orig
+    check('没有候选时不多问一次', len(_t120b_calls) == 1,
+          str(len(_t120b_calls)))
 
     # 119. 补卡要排在 refresh_states 之后。present 是 refresh_states 写的，
     # 放前面读到的永远是上一轮的名单——角色表空了七轮也没人补上。
-    _api119 = (ROOT / 'rp' / 'api.py').read_text(encoding='utf-8')
-    _i_refresh119 = _api119.index('refresh_states(s2,')
-    _i_cast119 = _api119.index('_adopt_listed_characters(s2)')
-    check('补卡排在状态更新之后', _i_cast119 > _i_refresh119,
-          'refresh@%d cast@%d' % (_i_refresh119, _i_cast119))
-    check('后台刷新也补名单里的新角色',
-          _api119.count('_adopt_listed_characters(') >= 3,
-          str(_api119.count('_adopt_listed_characters(')))
+    _adopt_orig_refresh = rp_api.refresh_states
+    _adopt_entered = threading.Event()
+    def _adopt_refresh(sess, body):
+        _adopt_entered.set()
+        sess.setdefault("status", {})["present"] = ["甲", "沈青"]
+    rp_api.refresh_states = _adopt_refresh
+    try:
+        _adopt_sync = rp_storage.new_session("补卡顺序")
+        _adopt_sync["mode"] = "rp"
+        _adopt_sync["user_name"] = "我"
+        _adopt_sync["characters"] = [{"name": "甲", "role": "", "state": "",
+                                       "history": []}]
+        _adopt_turn = rp_characters.parse_turn("沈青推门进来。", "", ["甲"])
+        rp_api._commit_turn(_adopt_sync, _adopt_turn, True, defer_states=False)
+        _adopt_sync_names = [c.get("name") for c in
+                             _adopt_sync.get("characters") or []]
+        _adopt_bg = rp_storage.new_session("后台补卡")
+        _adopt_bg["mode"] = "rp"
+        _adopt_bg["user_name"] = "我"
+        _adopt_bg["turn"] = 1
+        _adopt_bg["characters"] = [{"name": "甲", "role": "", "state": "",
+                                    "history": []}]
+        rp_storage.save_session(_adopt_bg)
+        _adopt_entered.clear()
+        rp_api._start_states_refresh(_adopt_bg["id"], "", 1)
+        _adopt_entered.wait(3)
+    finally:
+        rp_api.refresh_states = _adopt_orig_refresh
+    check('补卡排在状态更新之后', '沈青' in _adopt_sync_names,
+          str(_adopt_sync_names))
+    _adopt_bg_ok = _wait_until(
+        lambda: '沈青' in [c.get('name') for c in
+                           ((rp_storage.load_session(_adopt_bg['id']) or {}).get('characters')
+                            or [])], 3)
+    check('后台刷新也补名单里的新角色', _adopt_bg_ok,
+          str((rp_storage.load_session(_adopt_bg['id']) or {}).get('characters'))[:200])
 
     # 118. vox 空转退出后，管道里残留着上一轮的回复行：ok 是 true，
     # out 却是上一轮那个已经删掉的临时文件，于是报「读不到合成出来的音频」。
     # 以前从不校验回包是不是自己这一轮的。
-    _tts118 = (ROOT / 'rp' / 'speech.py').read_text(encoding='utf-8')
-    check('vox 回包要核对是不是本轮的', 'info.get("out") != out' in _tts118)
-    check('陈旧回复会重发一次', '_synth(conf, payload, False)' in _tts118)
+    _tts_stale = os.path.join(TMP_DIR, "vox-stale.wav")
+    with open(_tts_stale, "wb") as _tts_f:
+        _tts_f.write(b"OLD-audio")
+    _tts_requests = []
+    class _TtsStdin:
+        def write(self, data):
+            _tts_requests.append(json.loads(data))
+            return len(data)
+        def flush(self):
+            pass
+    class _TtsStdout:
+        def __init__(self):
+            self.n = 0
+        def readline(self):
+            self.n += 1
+            if self.n == 1:
+                return json.dumps({"ok": True, "out": _tts_stale}) + chr(10)
+            _out = _tts_requests[-1]["out"]
+            with open(_out, "wb") as _tts_f:
+                _tts_f.write(b"NEW-audio")
+            return json.dumps({"ok": True, "out": _out}) + chr(10)
+    class _TtsProc:
+        def __init__(self):
+            self.stdin = _TtsStdin()
+            self.stdout = _TtsStdout()
+        def poll(self):
+            return None
+        def wait(self, timeout=None):
+            return 0
+    _tts_orig_ensure = rp_speech._ensure_server
+    _tts_orig_reset = rp_speech.reset
+    _tts_orig_proc = rp_speech._proc
+    rp_speech._ensure_server = lambda conf: "worker"
+    rp_speech.reset = lambda: None
+    rp_speech._proc = _TtsProc()
+    try:
+        _tts_audio = rp_speech._synth({}, {"text": "念一句",
+                                          "voice": "vivian",
+                                          "style": ""})
+    finally:
+        rp_speech._ensure_server = _tts_orig_ensure
+        rp_speech.reset = _tts_orig_reset
+        rp_speech._proc = _tts_orig_proc
+    check('vox 回包要核对是不是本轮的', _tts_audio == b"NEW-audio",
+          repr(_tts_audio))
+    check('陈旧回复会重发一次',
+          len(_tts_requests) == 2
+          and _tts_requests[0].get("out") != _tts_requests[1].get("out")
+          and _tts_requests[1].get("out", "").endswith(".wav"),
+          str([r.get("out") for r in _tts_requests]))
 
     # 117. 「关闭思考」必须真的把字段发出去。省略不是关闭——省略只是用服务端默认，
     # 而服务端默认通常开着。实测 ollama 的 OpenAI 层只认 reasoning_effort=none，
@@ -4754,16 +5190,6 @@ def main():
 
     # ===== P2-05. 路由覆盖：下面这些处理函数以前一次都没被请求过 =====
     # 全部离线：模型、生图、语音都走假实现，不碰云端，不真等。
-    def _sse_events(resp):
-        out = []
-        for _ln in resp.get_data(as_text=True).splitlines():
-            if _ln.startswith("data: "):
-                try:
-                    out.append(json.loads(_ln[6:]))
-                except json.JSONDecodeError:
-                    pass
-        return out
-
     # /api/enhance：缺 import re 曾经让 ai_name/user_name 必 500。
     def _enhance_events(*_a, **kw):
         validate = kw.get("validate")
