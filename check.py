@@ -157,6 +157,9 @@ def main():
     # 写接口只收 application/json（防跨站表单）。测试里嵌一个默认头，
     # 省得三四十处 client.delete(...) / client.post(url) 逐个补 json。
     client.environ_base = {"CONTENT_TYPE": "application/json"}
+    _home = client.get("/")
+    check("首页能打开", _home.status_code == 200 and len(_home.data) > 100,
+          str(_home.status_code))
 
     # 0. 模式与可配参数
     check("默认是一般模式", rp_config.mode_of() == "normal", rp_config.mode_of())
@@ -492,6 +495,12 @@ def main():
         "voice": "female_1", "style": "温柔",
     }).get_json().get("personas") or []
     check("身份能存进库", any(p.get("name") == "林晚" for p in _pp), _pp)
+    _pp_get = client.get("/api/personas")
+    check("身份库路由能列出刚存的身份",
+          _pp_get.status_code == 200
+          and any(p.get("name") == "林晚"
+                  for p in (_pp_get.get_json() or {}).get("personas") or []),
+          str(_pp_get.get_json())[:160])
     _pp2 = client.post("/api/personas", json={
         "name": "林晚", "role": "夜班护士（改）", "state": "", "voice": "", "style": "",
     }).get_json().get("personas") or []
@@ -1266,11 +1275,43 @@ def main():
     check("路径穿越读不到东西", rp_backup.path_of("../settings.json") is None)
     check("备份列表含刚才那份",
           any(x["name"] == made["name"] for x in rp_backup.listing()))
-    rp_backup.delete(made["name"])
+    _bk_route = client.get("/api/backups")
+    _bk_route_j = _bk_route.get_json() or {}
+    check("备份列表路由能读到包",
+          _bk_route.status_code == 200
+          and any(x.get("name") == made["name"]
+                  for x in _bk_route_j.get("items") or []),
+          str(_bk_route_j)[:160])
+    _bk_dl = client.get("/api/backups/" + urllib.parse.quote(made["name"]))
+    check("备份下载路由返回原包",
+          _bk_dl.status_code == 200 and _bk_dl.data[:2] == b"PK",
+          "%s %r" % (_bk_dl.status_code, _bk_dl.data[:2]))
+    # Windows 上 send_file 的句柄要等响应关闭才放，不关的话随后删不动这个包
+    _bk_dl.close()
+    _bk_missing = client.get("/api/backups/no-such-backup.zip")
+    check("不存在的备份下载返回 404", _bk_missing.status_code == 404,
+          str(_bk_missing.status_code))
+    _bk_del = client.delete("/api/backups/" + urllib.parse.quote(made["name"]))
+    check("备份删除路由能删包", _bk_del.status_code == 200,
+          str(_bk_del.status_code))
+    _bk_del2 = client.delete("/api/backups/" + urllib.parse.quote(made["name"]))
+    check("重复删除备份返回 404", _bk_del2.status_code == 404,
+          str(_bk_del2.status_code))
     check("删除后再查就没了",
           not any(x["name"] == made["name"] for x in rp_backup.listing()))
 
     # 25. 定时备份配置：开了能存，越界值夹回范围
+    _bc_prev = rp_config.backup_conf()
+    _bc_keep = 4 if _bc_prev.get("keep") != 4 else 5
+    _bc_route = client.put("/api/backup-config", json={
+        "enabled": True, "every_minutes": 33, "keep": _bc_keep})
+    _bc_route_j = _bc_route.get_json() or {}
+    check("备份配置路由能保存",
+          _bc_route.status_code == 200
+          and _bc_route_j.get("every_minutes") == 33
+          and _bc_route_j.get("keep") == _bc_keep,
+          str(_bc_route_j)[:160])
+    rp_config.save_backup_conf({"keep": _bc_prev.get("keep") or 30})
     saved = rp_config.save_backup_conf({"enabled": True, "every_minutes": 90})
     check("定时备份能开启", saved["enabled"] is True and saved["every_minutes"] == 90, str(saved))
     check("间隔超出范围会被夹住",
@@ -3380,6 +3421,19 @@ def main():
           rp_config.save_prices("zz-cny-test 3 6", persist=False)["zz-cny-test"][3] == "CNY")
     rp_config.save_prices({}, persist=False)
     # 生图和语音的配置要能存能读，存的不是一堆空字符串
+    _img_cfg_get = client.get("/api/image-config")
+    check("生图配置路由能读",
+          _img_cfg_get.status_code == 200
+          and "conf" in (_img_cfg_get.get_json() or {}),
+          str(_img_cfg_get.get_json())[:160])
+    _img_cfg_put = client.put("/api/image-config", json={
+        "url": "http://127.0.0.1:7777", "timeout": 222})
+    _img_cfg_put_j = _img_cfg_put.get_json() or {}
+    check("生图配置路由能写",
+          _img_cfg_put.status_code == 200
+          and _img_cfg_put_j.get("url") == "http://127.0.0.1:7777"
+          and _img_cfg_put_j.get("timeout") == 222,
+          str(_img_cfg_put_j)[:160])
     _img = rp_config.save_image_conf({"url": "http://127.0.0.1:9999", "timeout": 300})
     check("生图地址能存", _img["url"] == "http://127.0.0.1:9999", str(_img))
     check("生图超时能存", _img["timeout"] == 300, str(_img))
@@ -4346,6 +4400,33 @@ def main():
     check("GET 不消耗写盘失败标记", rp_config.persist_error() == "假装失败",
           repr(rp_config.persist_error()))
     rp_config.clear_persist_error()
+
+    # 工作流导出 / 导入路由：导成的 json 能直接再导回来。
+    _wf_get = client.get("/api/image-workflow")
+    check("工作流导出路由返回 json",
+          _wf_get.status_code == 200 and _wf_get.mimetype == "application/json"
+          and len(_wf_get.data) > 0,
+          "%s %s" % (_wf_get.status_code, _wf_get.mimetype))
+    _wf_bad = client.post("/api/image-workflow", json={"node": "not-a-workflow"})
+    check("坏工作流导入被拒", _wf_bad.status_code == 400,
+          str(_wf_bad.status_code))
+    _wf_orig = rp_covers.WORKFLOW_PATH
+    _wf_doc = rp_covers.workflow_text()
+    _wf_tmp = os.path.join(TMP_DIR, "zz_workflow_import.json")
+    _wf_bak = _wf_tmp + ".bak"
+    rp_covers.WORKFLOW_PATH = _wf_tmp
+    try:
+        _wf_post = client.post("/api/image-workflow", json=_wf_doc)
+        check("工作流导入路由能保存",
+              _wf_post.status_code == 200
+              and (_wf_post.get_json() or {}).get("ok") is True
+              and os.path.isfile(_wf_tmp),
+              str(_wf_post.get_json())[:160])
+    finally:
+        rp_covers.WORKFLOW_PATH = _wf_orig
+        for _p in (_wf_tmp, _wf_bak):
+            if os.path.isfile(_p):
+                os.remove(_p)
 
     # 101. 工作流出厂默认要能兜底：主文件和 .bak 都是运行时产物，不进版本库
     check("工作流出厂默认在版本库里", os.path.isfile(rp_covers.WORKFLOW_DEFAULT
@@ -5614,6 +5695,23 @@ def main():
     rp_storage.clear_stop(_stop_sid)
     check("停止请求缺 session_id 返回 400",
           client.post("/api/chat/stop", json={}).status_code == 400)
+
+    _speak_orig = rp_speech.speak
+    try:
+        rp_speech.speak = lambda text, role="", **kw: b"RIFF-audio"
+        _sp_ok = client.post("/api/speech", json={"text": "念一句", "role": "甲"})
+        def _speak_fail(text, role="", **kw):
+            raise rp_speech.SpeechError("没合成出来")
+        rp_speech.speak = _speak_fail
+        _sp_bad = client.post("/api/speech", json={"text": "念一句"})
+    finally:
+        rp_speech.speak = _speak_orig
+    check("朗读路由返回 wav",
+          _sp_ok.status_code == 200 and _sp_ok.mimetype == "audio/wav"
+          and _sp_ok.data == b"RIFF-audio",
+          "%s %s %r" % (_sp_ok.status_code, _sp_ok.mimetype, _sp_ok.data[:8]))
+    check("朗读失败返回 400", _sp_bad.status_code == 400,
+          str(_sp_bad.get_json())[:160])
 
     _speech_orig_find = rp_speech._find_python
     _speech_orig_model = rp_speech.model_path
